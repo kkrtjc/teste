@@ -393,15 +393,16 @@ export function Settings() {
     reader.onload = async (event) => {
       try {
         const text = event.target?.result as string;
-        const parsed = JSON.parse(text);
-        
-        if (!parsed.breeds && !parsed.birds) {
-          throw new Error('Formato de arquivo de backup inválido.');
+        let parsed: any;
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          throw new Error('O arquivo selecionado não contém um JSON válido.');
         }
 
         await importBackup(parsed);
         setImportStatus('success');
-        setImportMessage(`Backup restaurado! (${parsed.birds?.length || 0} aves e ${parsed.breeds?.length || 0} raças importadas).`);
+        setImportMessage(`Backup restaurado com sucesso! (${parsed.birds?.length || 0} aves e ${parsed.breeds?.length || 0} raças mescladas de forma segura).`);
         setTimeout(() => setImportStatus('idle'), 6000);
       } catch (err: any) {
         console.error('Erro na importação de backup:', err);

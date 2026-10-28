@@ -1,7 +1,7 @@
 import localforage from 'localforage';
 import { supabase } from './supabaseClient';
 import type { Bird } from './AppContext';
-import { ADMIN_CPF, ADMIN_CANONICAL_ID, isUserAdmin, ADMIN_AUTH_EMAIL, ADMIN_AUTH_PASS } from './AuthContext';
+import { ADMIN_CPF, ADMIN_CANONICAL_ID, isUserAdmin } from './AuthContext';
 import { generateId } from './id';
 
 function isBirdLike(item: any): boolean {
@@ -272,14 +272,11 @@ export async function deepScanAllStorage(currentUserId?: string): Promise<{ coun
         const isAdmin = Boolean(currentUserId && isUserAdmin(currentUserId));
         const targetUserId = isAdmin ? ADMIN_CANONICAL_ID : currentUserId;
 
-        // Se for admin, garante sessão autenticada no Supabase para aprovação das regras de RLS
+        // Valida se há sessão ativa no Supabase antes de tentar a sincronização remota
         if (isAdmin) {
           const { data: sessData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
           if (!sessData?.session) {
-            await supabase.auth.signInWithPassword({
-              email: ADMIN_AUTH_EMAIL,
-              password: ADMIN_AUTH_PASS
-            }).catch(() => {});
+            logEntries.push('! Sincronização remota requer sessão Supabase autenticada.');
           }
         }
 

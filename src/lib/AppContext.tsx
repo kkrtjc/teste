@@ -26,6 +26,7 @@ import { clearGenealogyCache } from './genealogy';
 import { deepScanAllStorage } from './dataRecovery';
 import { preloadBirdImagesInBackground } from './birdImageCache';
 import { AtomicStore, shallowEqual } from './appStore';
+import { validateBackupPayload } from './backupValidator';
 import type { BirdMovement, NewMovementInput, BirdLike, MovementType, PaymentMethod } from './sales/types';
 import {
   registerMovement,
@@ -2879,15 +2880,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const importBackup = async (backupData: any) => {
-    if (!backupData) return;
+    const validation = validateBackupPayload(backupData);
+    if (!validation.success) {
+      throw new Error(validation.error);
+    }
+    const safeData = validation.data;
     const targetUserId = isCurrentUserAdmin ? ADMIN_CANONICAL_ID : user?.id;
     
-    if (backupData.breeds) {
-      setBreeds(backupData.breeds);
-      await localforage.setItem(getStorageKey('breeds'), backupData.breeds);
+    if (safeData.breeds && safeData.breeds.length > 0) {
+      setBreeds(prev => dedupeById([...prev, ...safeData.breeds!]));
+      const currentBreeds = await localforage.getItem<Breed[]>(getStorageKey('breeds')) || [];
+      await localforage.setItem(getStorageKey('breeds'), dedupeById([...currentBreeds, ...safeData.breeds]));
+
       if (isSupabaseConfigured && user) {
-        await supabase!.from('breeds').delete().eq('user_id', targetUserId);
-        const toInsert = backupData.breeds.map((b: any) => ({
+        const toUpsert = safeData.breeds.map((b: any) => ({
           id: b.id,
           user_id: targetUserId,
           nome: b.nome,
@@ -2897,15 +2903,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
           tempo_crescimento: b.tempoCrescimento || 0,
           peso_medio: b.pesoMedio || ''
         }));
-        await supabase!.from('breeds').insert(toInsert);
+        await supabase!.from('breeds').upsert(toUpsert, { onConflict: 'id' });
       }
     }
-    if (backupData.birds) {
-      setBirds(backupData.birds);
-      await localforage.setItem(getStorageKey('birds'), backupData.birds);
+
+    if (safeData.birds && safeData.birds.length > 0) {
+      setBirds(prev => dedupeById([...prev, ...safeData.birds!]));
+      const currentBirds = await localforage.getItem<Bird[]>(getStorageKey('birds')) || [];
+      await localforage.setItem(getStorageKey('birds'), dedupeById([...currentBirds, ...safeData.birds]));
+
       if (isSupabaseConfigured && user) {
-        await supabase!.from('birds').delete().eq('user_id', targetUserId);
-        const toInsert = backupData.birds.map((b: any) => ({
+        const toUpsert = safeData.birds.map((b: any) => ({
           id: b.id,
           user_id: targetUserId,
           anilha: b.anilha,
@@ -2941,15 +2949,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
             }
           )
         }));
-        await supabase!.from('birds').insert(toInsert);
+        await supabase!.from('birds').upsert(toUpsert, { onConflict: 'id' });
       }
     }
-    if (backupData.couples) {
-      setCouples(backupData.couples);
-      await localforage.setItem(getStorageKey('couples'), backupData.couples);
+
+    if (safeData.couples && safeData.couples.length > 0) {
+      setCouples(prev => dedupeById([...prev, ...safeData.couples!]));
+      const currentCouples = await localforage.getItem<Couple[]>(getStorageKey('couples')) || [];
+      await localforage.setItem(getStorageKey('couples'), dedupeById([...currentCouples, ...safeData.couples]));
+
       if (isSupabaseConfigured && user) {
-        await supabase!.from('couples').delete().eq('user_id', targetUserId);
-        const toInsert = backupData.couples.map((c: any) => ({
+        const toUpsert = safeData.couples.map((c: any) => ({
           id: c.id,
           user_id: targetUserId,
           macho_id: c.machoId,
@@ -2958,15 +2968,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
           data_inicio: c.dataInicio,
           status: c.status
         }));
-        await supabase!.from('couples').insert(toInsert);
+        await supabase!.from('couples').upsert(toUpsert, { onConflict: 'id' });
       }
     }
-    if (backupData.movements) {
-      setMovements(backupData.movements);
-      await localforage.setItem(getStorageKey('bird-movements'), backupData.movements);
+
+    if (safeData.movements && safeData.movements.length > 0) {
+      setMovements(prev => dedupeById([...prev, ...safeData.movements!]));
+      const currentMovements = await localforage.getItem<BirdMovement[]>(getStorageKey('bird-movements')) || [];
+      await localforage.setItem(getStorageKey('bird-movements'), dedupeById([...currentMovements, ...safeData.movements]));
+
       if (isSupabaseConfigured && user) {
-        await supabase!.from('bird_movements').delete().eq('user_id', targetUserId);
-        const toInsert = backupData.movements.map((m: any) => ({
+        const toUpsert = safeData.movements.map((m: any) => ({
           id: m.id,
           user_id: targetUserId,
           tipo: m.tipo,
@@ -2988,19 +3000,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
           estorno_movimento_id: m.estornoMovimentoId,
           motivo_estorno: m.motivoEstorno
         }));
-        await supabase!.from('bird_movements').insert(toInsert);
+        await supabase!.from('bird_movements').upsert(toUpsert, { onConflict: 'id' });
       }
     }
-    if (backupData.settings) {
-      setFarmSettings(backupData.settings);
-      await localforage.setItem(getStorageKey('settings'), backupData.settings);
+
+    if (safeData.settings) {
+      setFarmSettings(safeData.settings);
+      await localforage.setItem(getStorageKey('settings'), safeData.settings);
       if (isSupabaseConfigured && user) {
         await supabase!.from('profiles').upsert({
           id: targetUserId,
-          name: backupData.settings.name,
-          photo: backupData.settings.photo,
-          email: backupData.settings.email,
-          phone: backupData.settings.phone
+          name: safeData.settings.name,
+          photo: safeData.settings.photo,
+          email: safeData.settings.email,
+          phone: safeData.settings.phone
         });
       }
     }

@@ -9,7 +9,6 @@ export const ADMIN_CPF = import.meta.env.VITE_ADMIN_CPF || '14477751630';
 export const ADMIN_EMAIL = import.meta.env.VITE_ADMIN_EMAIL || 'galosmurabrasill@gmail.com';
 export const ADMIN_CANONICAL_ID = import.meta.env.VITE_ADMIN_CANONICAL_ID || '99bc6faa-12c7-42f7-852b-d359918ddbc7';
 export const ADMIN_AUTH_EMAIL = import.meta.env.VITE_ADMIN_AUTH_EMAIL || `${ADMIN_CPF}@mura.com`;
-export const ADMIN_AUTH_PASS = import.meta.env.VITE_ADMIN_AUTH_PASS || 'mura2026';
 export const ADMIN_EMAILS = [
   ADMIN_EMAIL,
   ADMIN_AUTH_EMAIL,
@@ -360,44 +359,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         validateUserAccess(u);
       } else {
         // Tenta auto-login silencioso se era o Administrador Principal
-        let wasAdmin = false;
-        try {
-          const cachedUserRaw = localStorage.getItem('@mura-manager:cached-user');
-          const cachedCpf = localStorage.getItem('@mura-manager:user-cpf');
-          if (cachedUserRaw) {
-            const parsed = JSON.parse(cachedUserRaw);
-            if (isUserAdmin(parsed.email) || isUserAdmin(parsed.id)) wasAdmin = true;
-          }
-          if (cachedCpf === ADMIN_CPF) wasAdmin = true;
-        } catch {}
-
-        if (wasAdmin && isSupabaseConfigured) {
-          try {
-            console.log('[Auth] Restaurando sessão do Administrador Principal no Supabase...');
-            const { data: adminLoginData, error: adminLoginErr } = await supabase!.auth.signInWithPassword({
-              email: ADMIN_AUTH_EMAIL,
-              password: ADMIN_AUTH_PASS
-            });
-            if (!adminLoginErr && adminLoginData?.session) {
-              const u = sanitizeAdminUser(adminLoginData.user);
-              setSession(adminLoginData.session);
-              setUser(u);
-              setLinkedCpf(ADMIN_CPF);
-              try {
-                localStorage.setItem('@mura-manager:cached-user', JSON.stringify(u));
-                localStorage.setItem('@mura-manager:cached-session', JSON.stringify(adminLoginData.session));
-                localStorage.setItem('@mura-manager:user-cpf', ADMIN_CPF);
-              } catch {}
-              validateUserAccess(u);
-              setLoading(false);
-              clearTimeout(safetyTimeout);
-              return;
-            }
-          } catch (e) {
-            console.warn('[Auth] Falha no auto-login do admin:', e);
-          }
-        }
-
+        // Se não há sessão remota ativa, limpa qualquer resíduo anterior
         setUser(null);
         setSession(null);
         setLinkedCpf('');
@@ -421,34 +383,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setIsPasswordRecovery(true);
       }
       if (_event === 'SIGNED_OUT' || !session) {
-        // Se a sessão expirou sem logout explícito e era admin, não desloga imediatamente
-        const cachedCpf = localStorage.getItem('@mura-manager:user-cpf');
-        if (cachedCpf === ADMIN_CPF && isSupabaseConfigured) {
-          console.log('[Auth] Reautenticando admin silenciosamente após perda de sessão...');
-          supabase!.auth.signInWithPassword({
-            email: ADMIN_AUTH_EMAIL,
-            password: ADMIN_AUTH_PASS
-          }).then(({ data, error }) => {
-            if (!error && data?.session) {
-              const u = sanitizeAdminUser(data.user);
-              setSession(data.session);
-              setUser(u);
-              setLinkedCpf(ADMIN_CPF);
-              validateUserAccess(u);
-            } else {
-              setUser(null);
-              setSession(null);
-              setLinkedCpf('');
-              try {
-                localStorage.removeItem('@mura-manager:cached-user');
-                localStorage.removeItem('@mura-manager:cached-session');
-                localStorage.removeItem('@mura-manager:user-cpf');
-              } catch {}
-            }
-          }).catch(() => {});
-          return;
-        }
-
         setUser(null);
         setSession(null);
         setLinkedCpf('');
@@ -510,35 +444,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // ADMIN ÚNICO: galosmurabrasill@gmail.com & 14477751630
     // ══════════════════════════════════════════════════════
     if (isAdmin) {
-      if (isSupabaseConfigured) {
-        const candidatePasses = [
-          passwordInput,
-          'mura2026',
-          ADMIN_AUTH_PASS
-        ].filter(Boolean) as string[];
+      if (!passwordInput || !passwordInput.trim()) {
+        return { error: { message: 'A senha de acesso é obrigatória para autenticar o administrador.' } };
+      }
 
+      if (isSupabaseConfigured) {
         const candidateEmails = [
-          '14477751630@mura.com',
+          ADMIN_EMAIL,
           ADMIN_AUTH_EMAIL,
-          `${ADMIN_CPF}@mura.com`,
-          ADMIN_EMAIL
+          `${ADMIN_CPF}@mura.com`
         ];
 
         let loggedData: any = null;
+        let lastAuthError: any = null;
         for (const email of candidateEmails) {
-          for (const pwd of candidatePasses) {
-            try {
-              const { data, error } = await supabase!.auth.signInWithPassword({
-                email,
-                password: pwd
-              });
-              if (!error && data?.session) {
-                loggedData = data;
-                break;
-              }
-            } catch {}
+          try {
+            const { data, error } = await supabase!.auth.signInWithPassword({
+              email,
+              password: passwordInput
+            });
+            if (!error && data?.session) {
+              loggedData = data;
+              break;
+            } else if (error) {
+              lastAuthError = error;
+            }
+          } catch (err) {
+            lastAuthError = err;
           }
-          if (loggedData) break;
         }
 
         if (loggedData?.session) {
@@ -554,28 +487,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           await validateUserAccess(sanitizedUser);
           return { error: null };
         }
+
+        if (lastAuthError) {
+          return { error: { message: lastAuthError.message || 'Credenciais de administrador inválidas.' } };
+        }
       }
 
-      // Fallback offline caso o dispositivo esteja sem conexão com a internet
-      if (!navigator.onLine) {
-        const adminSession = {
-          session: { access_token: `admin-local-${Date.now()}` },
-          user:    { id: ADMIN_CANONICAL_ID, email: ADMIN_EMAIL, user_metadata: { full_name: 'Administrador Principal', cpf: ADMIN_CPF } },
-        };
-        await localforage.setItem('@mura-manager:local-session', adminSession);
-        const sanitizedUser = sanitizeAdminUser(adminSession.user);
-        setUser(sanitizedUser);
-        setSession(adminSession.session);
-        setLinkedCpf(ADMIN_CPF);
-        try {
-          localStorage.setItem('@mura-manager:cached-user', JSON.stringify(sanitizedUser));
-          localStorage.setItem('@mura-manager:cached-session', JSON.stringify(adminSession.session));
-          localStorage.setItem('@mura-manager:user-cpf', ADMIN_CPF);
-        } catch {}
-        await validateUserAccess(sanitizedUser);
-        return { error: null };
-      }
-
+      // Se offline ou não configurado
       return { error: { message: 'Erro ao autenticar administrador no servidor Supabase. Verifique sua conexão e tente novamente.' } };
     }
 
