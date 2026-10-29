@@ -13,6 +13,75 @@ const imageDb = localforage.createInstance({
 const MAX_MEMORY_CACHE_ENTRIES = 100;
 const memoryCache = new Map<string, string>();
 const pendingFetches = new Map<string, Promise<string | null>>();
+const activePreloadUrls = new Set<string>();
+
+/**
+ * Normalizes an image key/URL by trimming whitespace.
+ */
+function normalizeKey(key?: string | null): string {
+  return (key || '').trim();
+}
+
+/**
+ * Extracts all local and remote cache keys associated with a bird.
+ */
+export function getBirdImageKeys(bird: { id: string; imagem?: string | null; imagens?: (string | null | undefined)[] }): string[] {
+  const keys = new Set<string>();
+  if (bird.id) {
+    for (let i = 0; i < 3; i++) {
+      keys.add(`bird_local:${bird.id}_${i}`);
+    }
+  }
+  const main = normalizeKey(bird.imagem);
+  if (main) keys.add(main);
+
+  if (Array.isArray(bird.imagens)) {
+    for (const img of bird.imagens) {
+      const norm = normalizeKey(img);
+      if (norm) keys.add(norm);
+    }
+  }
+  return Array.from(keys);
+}
+
+/**
+ * Safely removes a bird's cached images from local storage (IndexedDB + memory)
+ * without deleting images that are still in use by any other bird.
+ */
+export async function clearBirdCachedImagesSafely(
+  deletedBird: { id: string; imagem?: string | null; imagens?: (string | null | undefined)[] },
+  remainingBirds: Array<{ id: string; imagem?: string | null; imagens?: (string | null | undefined)[] }>
+): Promise<{ clearedKeys: string[]; sharedKeysPreserved: string[] }> {
+  const deletedKeys = getBirdImageKeys(deletedBird);
+  const activeKeys = new Set<string>();
+
+  for (const b of remainingBirds) {
+    if (b.id === deletedBird.id) continue;
+    const bKeys = getBirdImageKeys(b);
+    for (const k of bKeys) {
+      activeKeys.add(k);
+    }
+  }
+
+  const clearedKeys: string[] = [];
+  const sharedKeysPreserved: string[] = [];
+
+  for (const key of deletedKeys) {
+    // If key is a local scoped key (e.g. bird_local:birdId_0), it's strictly private to this bird.
+    // If it's a URL or base64 shared by another bird, we preserve it.
+    if (key.startsWith(`bird_local:${deletedBird.id}_`)) {
+      await clearCachedImage(key);
+      clearedKeys.push(key);
+    } else if (activeKeys.has(key)) {
+      sharedKeysPreserved.push(key);
+    } else {
+      await clearCachedImage(key);
+      clearedKeys.push(key);
+    }
+  }
+
+  return { clearedKeys, sharedKeysPreserved };
+}
 
 function putInMemoryCache(key: string, value: string): void {
   if (memoryCache.has(key)) {
@@ -129,6 +198,7 @@ export async function getCachedBirdImage(urlOrKey?: string | null): Promise<stri
 
 /**
  * Pre-caches images for a list of birds silently in the background when app is idle.
+ * Deduplicates in-flight preloads and avoids re-queueing URLs already cached or being processed.
  */
 export function preloadBirdImagesInBackground(birds: Array<{ id: string; imagem?: string; imagens?: string[] }>): void {
   if (typeof window === 'undefined' || !navigator.onLine) return;
@@ -137,25 +207,36 @@ export function preloadBirdImagesInBackground(birds: Array<{ id: string; imagem?
     const urlsToCache: string[] = [];
     birds.forEach(b => {
       if (b.imagem && (b.imagem.startsWith('http://') || b.imagem.startsWith('https://'))) {
-        if (!memoryCache.has(b.imagem)) urlsToCache.push(b.imagem);
+        if (!memoryCache.has(b.imagem) && !pendingFetches.has(b.imagem) && !activePreloadUrls.has(b.imagem)) {
+          urlsToCache.push(b.imagem);
+        }
       }
       if (Array.isArray(b.imagens)) {
         b.imagens.forEach(img => {
           if (img && (img.startsWith('http://') || img.startsWith('https://'))) {
-            if (!memoryCache.has(img)) urlsToCache.push(img);
+            if (!memoryCache.has(img) && !pendingFetches.has(img) && !activePreloadUrls.has(img)) {
+              urlsToCache.push(img);
+            }
           }
         });
       }
     });
 
-    const uniqueUrls = Array.from(new Set(urlsToCache)).slice(0, 50); // Batch up to 50 photos
+    const uniqueUrls = Array.from(new Set(urlsToCache)).slice(0, 15); // Baixa no máximo 15 fotos por lote para não sobrecarregar rede móvel
+    if (uniqueUrls.length === 0) return;
+
+    uniqueUrls.forEach(url => activePreloadUrls.add(url));
     let index = 0;
 
     const processNext = () => {
       if (index >= uniqueUrls.length) return;
       const url = uniqueUrls[index++];
-      getCachedBirdImage(url).catch(() => {});
-      setTimeout(processNext, 120); // Small interval to leave CPU free for user gestures
+      getCachedBirdImage(url)
+        .catch(() => {})
+        .finally(() => {
+          activePreloadUrls.delete(url);
+        });
+      setTimeout(processNext, 200); // Intervalo de 200ms para preservar processador e banda
     };
 
     setTimeout(processNext, 1500); // Wait for initial render to settle

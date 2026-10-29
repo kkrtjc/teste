@@ -160,6 +160,50 @@ export function isTransientError(err: any): boolean {
   return status !== undefined && (status === 0 || status === 408 || status === 429 || status >= 500);
 }
 
+/** Mescla com segurança o payload de mutações, impedindo que URLs de fotos sejam substituídas por Base64 obsoleto */
+export function mergePayloadSafely(existingPayload: any, incomingPayload: any): any {
+  if (!existingPayload) return incomingPayload || {};
+  if (!incomingPayload) return existingPayload;
+
+  const merged = { ...existingPayload, ...incomingPayload };
+
+  // 1. Tratamento para remoção intencional de foto única (null, undefined ou string vazia)
+  if (incomingPayload.imagem === null || incomingPayload.imagem === '' || (incomingPayload.imagem === undefined && 'imagem' in incomingPayload)) {
+    merged.imagem = null;
+  } else if (
+    // Proteção de imagem individual: se o payload existente já possuía uma URL HTTP/HTTPS confirmada,
+    // e o payload entrante tenta sobrescrever com string Base64 ('data:'), preserva a URL.
+    typeof existingPayload.imagem === 'string' &&
+    (existingPayload.imagem.startsWith('http://') || existingPayload.imagem.startsWith('https://')) &&
+    typeof incomingPayload.imagem === 'string' &&
+    incomingPayload.imagem.startsWith('data:')
+  ) {
+    merged.imagem = existingPayload.imagem;
+  }
+
+  // 2. Tratamento para array de imagens (imagens)
+  // Remoção intencional: se o incoming passou array explicitamente vazio []
+  if (Array.isArray(incomingPayload.imagens) && incomingPayload.imagens.length === 0) {
+    merged.imagens = [];
+  } else if (Array.isArray(existingPayload.imagens) && existingPayload.imagens.length > 0) {
+    if (Array.isArray(incomingPayload.imagens) && incomingPayload.imagens.length > 0) {
+      // Se o array incoming tem elementos, verificamos item a item:
+      // Se o incoming é 100% Base64 e o existente tinha URLs, preserva o existente
+      const existingHasUrls = existingPayload.imagens.some((url: string) => typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://')));
+      const incomingAllBase64 = incomingPayload.imagens.every((url: string) => typeof url === 'string' && url.startsWith('data:'));
+      
+      if (existingHasUrls && incomingAllBase64) {
+        merged.imagens = existingPayload.imagens;
+      } else {
+        // Se o incoming contém novas URLs legítimas ou mistas, aceita o incoming
+        merged.imagens = incomingPayload.imagens;
+      }
+    }
+  }
+
+  return merged;
+}
+
 /** Aplica regras puras de coalescência em uma fila existente. */
 function applyMutationToList(
   inputQueue: QueuedMutation[],
@@ -180,7 +224,7 @@ function applyMutationToList(
       if (targetKey(q) !== key) continue;
       if (q.action === 'delete') break;
       if (q.action === 'update' && !sameFilter(q.filter, item.filter)) continue;
-      q.payload = { ...(q.payload || {}), ...(item.payload || {}) };
+      q.payload = mergePayloadSafely(q.payload, item.payload);
       q.rev = (q.rev || 0) + 1;
       merged = true;
       break;
@@ -191,7 +235,7 @@ function applyMutationToList(
     const idx = queue.findIndex(q => targetKey(q) === key && (q.action === 'insert' || q.action === 'upsert'));
     if (idx >= 0) {
       queue[idx].action = item.payload?.id ? 'upsert' : queue[idx].action;
-      queue[idx].payload = { ...(queue[idx].payload || {}), ...(item.payload || {}) };
+      queue[idx].payload = mergePayloadSafely(queue[idx].payload, item.payload);
       queue[idx].rev = (queue[idx].rev || 0) + 1;
     } else {
       queue.push(item);
@@ -322,6 +366,67 @@ async function execute(item: QueuedMutation): Promise<any | null> {
   }
 
   let currentPayload = stripKnownUnsupportedColumns(item.table, item.payload);
+
+  // Proteção pré-envio contra sobrescrita de imagens em 'birds':
+  // Se a mutação na fila tentar enviar Base64 para a nuvem, verifica antes se o registro remoto já possui URL CDN.
+  if (
+    item.table === 'birds' &&
+    currentPayload &&
+    typeof currentPayload === 'object' &&
+    (
+      (typeof currentPayload.imagem === 'string' && currentPayload.imagem.startsWith('data:')) ||
+      (Array.isArray(currentPayload.imagens) && currentPayload.imagens.some((url: string) => typeof url === 'string' && url.startsWith('data:')))
+    )
+  ) {
+    const rowId = item.filter?.value ?? currentPayload.id;
+    if (rowId) {
+      try {
+        const queryRes = await supabase!
+          .from('birds')
+          .select('imagem,imagens')
+          .eq('id', rowId)
+          .maybeSingle();
+
+        // Se a consulta falhar com erro (401, 403, 429, 500 ou erro de rede)
+        if (queryRes?.error) {
+          console.warn('[SyncQueue] Erro ao consultar estado remoto da ave para proteção de imagem:', queryRes.error);
+          // Retorna erro para pausar a sincronização deste registro com segurança,
+          // impedindo o envio de Base64 obsoleto sobre uma URL confirmada desconhecida.
+          return {
+            ...queryRes.error,
+            status: queryRes.status,
+            message: `Falha na verificação pré-envio de imagem: ${queryRes.error.message || 'Erro remoto'}`
+          };
+        }
+
+        const remoteBird = queryRes?.data;
+        if (remoteBird) {
+          const remoteHasUrl =
+            (typeof remoteBird.imagem === 'string' && (remoteBird.imagem.startsWith('http://') || remoteBird.imagem.startsWith('https://'))) ||
+            (Array.isArray(remoteBird.imagens) && remoteBird.imagens.some((url: string) => typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'))));
+
+          if (remoteHasUrl) {
+            // Preserva a URL CDN remota no payload a ser enviado, evitando sobrescrever com o Base64 antigo
+            const patched = { ...currentPayload };
+            if (typeof remoteBird.imagem === 'string' && (remoteBird.imagem.startsWith('http://') || remoteBird.imagem.startsWith('https://'))) {
+              patched.imagem = remoteBird.imagem;
+            }
+            if (Array.isArray(remoteBird.imagens) && remoteBird.imagens.some((url: string) => typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://')))) {
+              patched.imagens = remoteBird.imagens;
+            }
+            currentPayload = patched;
+          }
+        }
+      } catch (checkErr: any) {
+        // Exceção de rede ou aborto: não arrisca sobrescrever URL remota
+        console.warn('[SyncQueue] Exceção na verificação pré-envio de imagem:', checkErr);
+        return {
+          message: `Exceção na verificação pré-envio de imagem: ${checkErr?.message || String(checkErr)}`,
+          status: typeof checkErr?.status === 'number' ? checkErr.status : 0
+        };
+      }
+    }
+  }
 
   // Até 6 tentativas instantâneas de auto-adaptação caso haja colunas opcionais ausentes no banco
   for (let schemaRetry = 0; schemaRetry < 6; schemaRetry++) {

@@ -24,9 +24,10 @@ import {
 import { generateId, deterministicUuid, dedupeById } from './id';
 import { clearGenealogyCache } from './genealogy';
 import { deepScanAllStorage } from './dataRecovery';
-import { preloadBirdImagesInBackground } from './birdImageCache';
+import { preloadBirdImagesInBackground, clearBirdCachedImagesSafely } from './birdImageCache';
 import { AtomicStore, shallowEqual } from './appStore';
 import { validateBackupPayload } from './backupValidator';
+import { SyncCoalescer } from './syncCoalescer';
 import type { BirdMovement, NewMovementInput, BirdLike, MovementType, PaymentMethod } from './sales/types';
 import {
   registerMovement,
@@ -1187,16 +1188,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const isSyncingRef = useRef(false);
   const lastSyncTimeRef = useRef(0);
   const realtimeDebounceTimerRef = useRef<any>(null);
+  const syncCoalescerRef = useRef<SyncCoalescer>(new SyncCoalescer({ minIntervalMs: 1500 }));
 
-  // Função principal de sincronização com o Supabase com mesclagem defensiva de dados
-  const syncWithSupabaseBackground = useCallback(async (force = false) => {
-    if (!isSupabaseConfigured || !user) return;
-    const now = Date.now();
-    if (isSyncingRef.current && !force) return;
-    if (!force && now - lastSyncTimeRef.current < 2500) return;
-
+  // Função interna de sincronização atômica protegida pelo Coalescer
+  const executeSyncRun = useCallback(async (_cycleId: number) => {
     isSyncingRef.current = true;
-    lastSyncTimeRef.current = now;
+    lastSyncTimeRef.current = Date.now();
     try {
       // 0. Processa primeiro qualquer mutação pendente na fila offline Write-Ahead
       await processSyncQueue().catch(() => {});
@@ -1206,7 +1203,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           ? (isUserAdmin(user.email) || isUserAdmin(user.id))
           : (isCurrentUserAdmin || isUserAdmin(cpf))
       );
-      const targetUserId = isAdmin ? ADMIN_CANONICAL_ID : user.id;
+      const targetUserId = isAdmin ? ADMIN_CANONICAL_ID : user!.id;
 
       // Validação estrita de formato UUID (PostgreSQL rejeita com erro 22P02 se não for UUID)
       const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1231,8 +1228,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
           ? supabase!.from('breeds').select('*').in('user_id', adminUserIds).order('nome', { ascending: true })
           : supabase!.from('breeds').select('*').eq('user_id', targetUserId).order('nome', { ascending: true }),
         isAdmin
-          ? supabase!.from('birds').select('id,anilha,nome,sexo,raca,baia,status,vacinas,origem,casal_id,pai_id,mae_id,is_pai_externo,is_mae_externo,data_nascimento,peso,observacoes,user_id,imagem').in('user_id', adminUserIds).order('anilha', { ascending: true })
-          : supabase!.from('birds').select('id,anilha,nome,sexo,raca,baia,status,vacinas,origem,casal_id,pai_id,mae_id,is_pai_externo,is_mae_externo,data_nascimento,peso,observacoes,user_id,imagem').eq('user_id', targetUserId).order('anilha', { ascending: true }),
+          ? supabase!.from('birds').select('id,anilha,nome,sexo,raca,baia,status,vacinas,origem,casal_id,pai_id,mae_id,is_pai_externo,is_mae_externo,data_nascimento,peso,observacoes,user_id,imagem,imagens').in('user_id', adminUserIds).order('anilha', { ascending: true })
+          : supabase!.from('birds').select('id,anilha,nome,sexo,raca,baia,status,vacinas,origem,casal_id,pai_id,mae_id,is_pai_externo,is_mae_externo,data_nascimento,peso,observacoes,user_id,imagem,imagens').eq('user_id', targetUserId).order('anilha', { ascending: true }),
         isAdmin
           ? supabase!.from('couples').select('*').in('user_id', adminUserIds)
           : supabase!.from('couples').select('*').eq('user_id', targetUserId),
@@ -1350,7 +1347,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const nameLower = (b.nome || '').trim().toLowerCase();
         if (nameLower && !seenBreedNames.has(nameLower)) {
           seenBreedNames.add(nameLower);
-          const localBreed = (localBreeds || []).find((x: any) => (x.nome || '').trim().toLowerCase() === nameLower);
+          const localBreed = (localBreeds || []).find((x: any) => (x.nome || '').trim().toLowerCase() === nameLower || x.id === b.id);
           const seedMatch = userDefaultBreeds.find(db => db.nome.toLowerCase() === nameLower);
           const metaParsed = parseBreedMeta(b.descricao);
           uniqueBreeds.push({
@@ -1412,6 +1409,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
             enqueueMutation('breeds', 'upsert', bu, { column: 'id', value: bu.id });
           }
           supabase!.from('breeds').upsert(breedsToUpsert, { onConflict: 'id' }).then(() => {}, () => {});
+        }
+      }
+
+      // Protege contra sobrescrita de raças editadas ou criadas localmente durante a sincronização
+      const pendingBreedMutations = await getPendingMutations();
+      for (const mut of pendingBreedMutations) {
+        if (mut.table === 'breeds' && mut.filter?.value) {
+          const breedId = mut.filter.value;
+          if (mut.action === 'delete') {
+            uniqueBreeds = uniqueBreeds.filter(b => b.id !== breedId);
+          } else if (mut.action === 'upsert' || mut.action === 'update') {
+            const local = breedsRef.current.find(b => b.id === breedId);
+            if (local) {
+              const idx = uniqueBreeds.findIndex(b => b.id === breedId);
+              if (idx >= 0) {
+                uniqueBreeds[idx] = { ...uniqueBreeds[idx], ...local };
+              } else {
+                uniqueBreeds.push(local);
+              }
+            }
+          }
         }
       }
 
@@ -1605,17 +1623,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
         finalBirds = dedupeById(localBirds);
       }
 
-      // Sobrepõe mutações pendentes na outbox sobre finalBirds para evitar sobrescrita transitória
+      // Sobrepõe mutações pendentes na outbox sobre finalBirds, uniqueBreeds e finalCouples para evitar sobrescrita transitória
       const pendingMutations = await getPendingMutations();
       for (const mut of pendingMutations) {
-        if (mut.table === 'birds' && mut.filter?.value) {
-          const birdId = mut.filter.value;
+        const entityId = mut.filter?.value;
+        if (!entityId) continue;
+
+        if (mut.table === 'birds') {
           if (mut.action === 'delete') {
-            finalBirds = finalBirds.filter(b => b.id !== birdId);
+            finalBirds = finalBirds.filter(b => b.id !== entityId);
           } else if (mut.action === 'upsert' || mut.action === 'update') {
-            const local = birdsRef.current.find(b => b.id === birdId);
-            if (local && !finalBirds.some(b => b.id === birdId)) {
-              finalBirds.push(local);
+            const local = birdsRef.current.find(b => b.id === entityId);
+            if (local) {
+              const idx = finalBirds.findIndex(b => b.id === entityId);
+              if (idx >= 0) {
+                finalBirds[idx] = { ...finalBirds[idx], ...local };
+              } else {
+                finalBirds.push(local);
+              }
             }
           }
         }
@@ -1624,47 +1649,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setBirds(finalBirds);
       birdsRef.current = finalBirds;
       safeStorageSet(getStorageKey('birds'), finalBirds);
-
-      // ── CARREGAMENTO DE FOTOS EM SEGUNDO PLANO (NON-BLOCKING) ──
-      if (isSupabaseConfigured && sbBirdsFromCloud && sbBirdsFromCloud.length > 0) {
-        const cloudBirdIds = sbBirdsFromCloud.map((b: any) => b.id);
-        (async () => {
-          try {
-            const { data: photoData } = await supabase!
-              .from('birds')
-              .select('id,imagem,imagens')
-              .in('id', cloudBirdIds);
-
-            if (photoData && photoData.length > 0) {
-              const photoMap = new Map<string, { imagem?: string; imagens?: string[] }>();
-              photoData.forEach((p: any) => {
-                photoMap.set(p.id, {
-                  imagem: p.imagem || (p.imagens && p.imagens[0]) || undefined,
-                  imagens: p.imagens || (p.imagem ? [p.imagem] : [])
-                });
-              });
-
-              setBirds(prev => {
-                const updated = prev.map(bird => {
-                  const p = photoMap.get(bird.id);
-                  if (!p) return bird;
-                  const imgs = (p.imagens && p.imagens.length > 0) ? p.imagens : (p.imagem ? [p.imagem] : bird.imagens);
-                  return {
-                    ...bird,
-                    imagem: p.imagem || imgs?.[0] || bird.imagem,
-                    imagens: imgs && imgs.length > 0 ? imgs : bird.imagens
-                  };
-                });
-                birdsRef.current = updated;
-                safeStorageSet(getStorageKey('birds'), updated);
-                return updated;
-              });
-            }
-          } catch (photoErr) {
-            console.warn('[Sync] Fotos em segundo plano:', photoErr);
-          }
-        })();
-      }
 
       // ── CASAIS: Mapeamento e preservação com metadata envelope ──
       const mappedCouples = sbCouples.map((c: any) => {
@@ -1711,7 +1695,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
       }
 
-      const finalCouples = dedupeById([...mappedCouples, ...pendingCouples]);
+      let finalCouples = dedupeById([...mappedCouples, ...pendingCouples]);
+
+      // Protege contra sobrescrita de casais editados, criados ou excluídos localmente durante a sincronização
+      const pendingCoupleMutations = await getPendingMutations();
+      for (const mut of pendingCoupleMutations) {
+        if (mut.table === 'couples' && mut.filter?.value) {
+          const coupleId = mut.filter.value;
+          if (mut.action === 'delete') {
+            finalCouples = finalCouples.filter(c => c.id !== coupleId);
+          } else if (mut.action === 'upsert' || mut.action === 'update' || mut.action === 'insert') {
+            const local = couplesRef.current.find(c => c.id === coupleId);
+            if (local) {
+              const idx = finalCouples.findIndex(c => c.id === coupleId);
+              if (idx >= 0) {
+                finalCouples[idx] = { ...finalCouples[idx], ...local };
+              } else {
+                finalCouples.push(local);
+              }
+            }
+          }
+        }
+      }
+
       setCouples(finalCouples);
       couplesRef.current = finalCouples;
       safeStorageSet(getStorageKey('couples'), finalCouples);
@@ -1860,6 +1866,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       isSyncingRef.current = false;
     }
   }, [user, loadFromLocalForage]);
+
+  // Função principal de sincronização com o Supabase com deduplicação centralizada Single-Flight
+  const syncWithSupabaseBackground = useCallback((force = false): Promise<void> => {
+    if (!isSupabaseConfigured || !user) return Promise.resolve();
+    return syncCoalescerRef.current.requestSync(executeSyncRun, force);
+  }, [user, executeSyncRun]);
 
   const resetAllStateToEmpty = useCallback(() => {
     setBirds([]);
@@ -2057,11 +2069,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [user, syncWithSupabaseBackground]);
 
   // Pré-aquecimento silencioso e cacheamento local em segundo plano de fotos das aves
+  // Dispara apenas quando as URLs de imagens mudam (não a cada mutação de peso, baia ou status)
+  const birdImageSignature = useMemo(() => {
+    return birds
+      .map(b => `${b.id}:${b.imagem || ''}:${(b.imagens || []).join(',')}`)
+      .join('|');
+  }, [birds]);
+
   useEffect(() => {
     if (birds.length > 0) {
       preloadBirdImagesInBackground(birds);
     }
-  }, [birds]);
+  }, [birdImageSignature]);
 
   // Modals
   const [isAddBirdModalOpen, setIsAddBirdModalOpen] = useState(false);
@@ -2577,6 +2596,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     recordDeletedBirdId(id);
     markPendingDeleteBird(id);
     clearPendingOfflineBird(id);
+
+    // Limpeza de cache local de imagens da ave sem apagar fotos compartilhadas
+    const birdToDelete = birdsRef.current.find(b => b.id === id);
+    if (birdToDelete) {
+      clearBirdCachedImagesSafely(birdToDelete, birdsRef.current).catch(err => {
+        console.warn('[Storage] Falha ao limpar cache de imagens da ave removida:', err);
+      });
+    }
 
     // 2. Remove da lista primária e dos espelhos de storage
     setBirds(prev => {
