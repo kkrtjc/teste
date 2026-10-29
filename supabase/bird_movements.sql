@@ -48,7 +48,8 @@ create policy "Users can insert their own bird movements"
 drop policy if exists "Users can update their own bird movements" on public.bird_movements;
 create policy "Users can update their own bird movements"
   on public.bird_movements for update
-  using (auth.uid() = user_id);
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
 
 drop policy if exists "Users can delete their own bird movements" on public.bird_movements;
 create policy "Users can delete their own bird movements"
