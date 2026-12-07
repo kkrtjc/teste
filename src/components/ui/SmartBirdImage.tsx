@@ -38,14 +38,28 @@ export const SmartBirdImage = React.memo(function SmartBirdImage({
       return;
     }
 
+    // Se já está no cache síncrono de RAM, usa imediatamente (0ms)
+    const syncCached = getSyncCachedImage(src);
+    if (syncCached) {
+      setResolvedSrc(syncCached);
+      return;
+    }
+
+    // Para URLs remotas quando online: usa a URL diretamente no <img> com cache HTTP/SW nativo,
+    // evitando FileReader.readAsDataURL e dupla decodificação na thread JS em celulares antigos.
+    const isRemoteUrl = src.startsWith('http://') || src.startsWith('https://');
+    if (isRemoteUrl && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      setResolvedSrc(src);
+      return;
+    }
+
     let isMounted = true;
-    // Consulta o cache local do celular (IndexedDB) ou baixa e armazena em background
+    // Offline ou chave local (bird_local:...): consulta o cache local (IndexedDB)
     getCachedBirdImage(src).then(cached => {
       if (isMounted && cached) {
         setResolvedSrc(cached);
       }
     }).catch(() => {
-      // Se falhar o cache, mantém a URL original
       if (isMounted) setResolvedSrc(src);
     });
 
@@ -68,7 +82,22 @@ export const SmartBirdImage = React.memo(function SmartBirdImage({
       alt={alt}
       loading="lazy"
       decoding="async"
-      onError={() => setHasError(true)}
+      onError={() => {
+        // Se falhou ao carregar URL remota (ex: rede instável), tenta recuperar do cache IndexedDB antes do fallback
+        if (src && (src.startsWith('http://') || src.startsWith('https://')) && resolvedSrc === src) {
+          getCachedBirdImage(src)
+            .then(cached => {
+              if (cached && cached !== src) {
+                setResolvedSrc(cached);
+              } else {
+                setHasError(true);
+              }
+            })
+            .catch(() => setHasError(true));
+          return;
+        }
+        setHasError(true);
+      }}
       className={className}
       {...props}
     />

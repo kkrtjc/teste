@@ -9,8 +9,8 @@ const imageDb = localforage.createInstance({
   storeName: 'bird-images-cache'
 });
 
-// Fast bounded LRU in-memory cache to maintain high FPS and low RAM usage (max 100 images in memory)
-const MAX_MEMORY_CACHE_ENTRIES = 100;
+// Fast bounded LRU in-memory cache to maintain high FPS and low RAM usage on older 2GB-RAM phones
+const MAX_MEMORY_CACHE_ENTRIES = 30;
 const memoryCache = new Map<string, string>();
 const pendingFetches = new Map<string, Promise<string | null>>();
 const activePreloadUrls = new Set<string>();
@@ -202,6 +202,8 @@ export async function getCachedBirdImage(urlOrKey?: string | null): Promise<stri
  */
 export function preloadBirdImagesInBackground(birds: Array<{ id: string; imagem?: string; imagens?: string[] }>): void {
   if (typeof window === 'undefined' || !navigator.onLine) return;
+  const conn = (navigator as any).connection;
+  if (conn?.saveData || conn?.effectiveType === '2g' || conn?.effectiveType === 'slow-2g') return;
 
   const runPreload = () => {
     const urlsToCache: string[] = [];
@@ -222,7 +224,7 @@ export function preloadBirdImagesInBackground(birds: Array<{ id: string; imagem?
       }
     });
 
-    const uniqueUrls = Array.from(new Set(urlsToCache)).slice(0, 15); // Baixa no máximo 15 fotos por lote para não sobrecarregar rede móvel
+    const uniqueUrls = Array.from(new Set(urlsToCache)).slice(0, 6); // Máximo 6 fotos por lote para não competir com a UI em aparelhos antigos
     if (uniqueUrls.length === 0) return;
 
     uniqueUrls.forEach(url => activePreloadUrls.add(url));
@@ -236,10 +238,10 @@ export function preloadBirdImagesInBackground(birds: Array<{ id: string; imagem?
         .finally(() => {
           activePreloadUrls.delete(url);
         });
-      setTimeout(processNext, 200); // Intervalo de 200ms para preservar processador e banda
+      setTimeout(processNext, 350); // Intervalo espaçado para preservar CPU e I/O em celulares antigos
     };
 
-    setTimeout(processNext, 1500); // Wait for initial render to settle
+    setTimeout(processNext, 2000); // Wait for initial render and animations to settle
   };
 
   if ('requestIdleCallback' in window) {

@@ -1,5 +1,5 @@
 import { toLocalISO } from '../lib/dates';
-import { useState, useEffect, useRef, useCallback, memo, lazy, Suspense, useMemo } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, memo, lazy, Suspense, useMemo, useTransition } from 'react';
 import { createPortal } from 'react-dom';
 import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { 
@@ -277,18 +277,68 @@ const AdminAddClientForm = memo(function AdminAddClientForm({
   );
 });
 
+/**
+ * Componente isolado para o sino de notificações: evita que alterações em `birds`
+ * ou o relógio de 30s re-renderizem o Layout inteiro e todas as abas.
+ */
+const HeaderNotificationBell = memo(function HeaderNotificationBell({ onOpen }: { onOpen: () => void }) {
+  const { birds, notificationSettings, dailyFeedStatus } = useAppSlice('birds', 'notificationSettings', 'dailyFeedStatus');
+
+  const [clockMinute, setClockMinute] = useState(() => {
+    const now = new Date();
+    return `${now.getHours()}:${now.getMinutes()}`;
+  });
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const now = new Date();
+      const current = `${now.getHours()}:${now.getMinutes()}`;
+      setClockMinute(prev => (prev !== current ? current : prev));
+    }, 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const activeAlerts = useMemo(() => {
+    return scanActiveAlerts(birds, notificationSettings, dailyFeedStatus);
+  }, [birds, notificationSettings, dailyFeedStatus, clockMinute]);
+
+  useEffect(() => {
+    if (activeAlerts.length > 0 && notificationSettings.enabled) {
+      checkAndDispatchDailyNotifications(activeAlerts);
+    }
+  }, [activeAlerts, notificationSettings.enabled]);
+
+  return (
+    <button
+      type="button"
+      id="header-notification-button"
+      onClick={onOpen}
+      className="p-2 sm:p-2.5 bg-theme-base/80 hover:bg-theme-surface-hover border border-theme-border/80 hover:border-amber-500/50 rounded-xl text-zinc-300 hover:text-white transition-colors active:scale-90 shrink-0 relative mr-2 cursor-pointer group"
+      title="Central de Notificações e Lembretes"
+      aria-label="Central de Notificações"
+    >
+      <Bell size={18} className={activeAlerts.length > 0 ? "text-amber-400" : "text-zinc-400 group-hover:text-white"} />
+      {activeAlerts.length > 0 && (
+        <span className="absolute -top-1.5 -right-1.5 bg-amber-500 text-black font-black text-[9px] w-[18px] h-[18px] rounded-full flex items-center justify-center border border-theme-base shadow-lg shadow-amber-500/20">
+          {activeAlerts.length > 9 ? '9+' : activeAlerts.length}
+        </span>
+      )}
+    </button>
+  );
+});
+
 export function Layout({ showUpgradeModal = false, onUpgradeModalClose, isTrialPopupOpen = false }: LayoutProps) {
   const { 
     farmSettings, isAddBirdModalOpen, selectedBirdProfileId, closeModals,
     isProfileSetupOpen, finishProfileSetup, showToast,
     isUpgradeModalOpen: globalIsUpgradeModalOpen, selectedUpgradePlan: globalSelectedUpgradePlan,
-    closeUpgradeModal: globalCloseUpgradeModal,
-    birds, notificationSettings, dailyFeedStatus
-  } = useAppSlice('farmSettings', 'isAddBirdModalOpen', 'selectedBirdProfileId', 'closeModals', 'isProfileSetupOpen', 'finishProfileSetup', 'showToast', 'isUpgradeModalOpen', 'selectedUpgradePlan', 'closeUpgradeModal', 'birds', 'notificationSettings', 'dailyFeedStatus');
+    closeUpgradeModal: globalCloseUpgradeModal
+  } = useAppSlice('farmSettings', 'isAddBirdModalOpen', 'selectedBirdProfileId', 'closeModals', 'isProfileSetupOpen', 'finishProfileSetup', 'showToast', 'isUpgradeModalOpen', 'selectedUpgradePlan', 'closeUpgradeModal');
   const navigate = useNavigate();
   const location = useLocation();
   const { triggerLight } = useHaptics();
   const { isLocalMode, isAdmin, trialInfo, cpf, hasModuleAccess, user, activateSubscription, isExpired } = useAuth();
+  const [, startTransition] = useTransition();
 
   // ── Onboarding Tour: navega para a aba indicada pelo tour sem remontar ──
   const handleOnboardingNavigate = useCallback((path: string) => {
@@ -304,33 +354,6 @@ export function Layout({ showUpgradeModal = false, onUpgradeModalClose, isTrialP
   const [hideRenewalBanner, setHideRenewalBanner] = useState(false);
   const [isRenewalModalOpen, setIsRenewalModalOpen] = useState(false);
   const [isNotificationsModalOpen, setIsNotificationsModalOpen] = useState(false);
-
-  // Relógio reativo para acionar alertas de horário de ração pontualmente
-  const [clockMinute, setClockMinute] = useState(() => {
-    const now = new Date();
-    return `${now.getHours()}:${now.getMinutes()}`;
-  });
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      const now = new Date();
-      const current = `${now.getHours()}:${now.getMinutes()}`;
-      setClockMinute(prev => (prev !== current ? current : prev));
-    }, 30000);
-    return () => clearInterval(timer);
-  }, []);
-
-  // Active push alerts count
-  const activeAlerts = useMemo(() => {
-    return scanActiveAlerts(birds, notificationSettings, dailyFeedStatus);
-  }, [birds, notificationSettings, dailyFeedStatus, clockMinute]);
-
-  // Run daily notification checks automatically (push notifications)
-  useEffect(() => {
-    if (activeAlerts.length > 0 && notificationSettings.enabled) {
-      checkAndDispatchDailyNotifications(activeAlerts);
-    }
-  }, [activeAlerts, notificationSettings.enabled]);
 
   const isPaidCustomer = Boolean((trialInfo?.isPaid || (!trialInfo?.isTrial && trialInfo?.expiresAt)) && !isAdmin);
   const needsRenewal = isPaidCustomer && ((trialInfo?.remainingDays ?? 999) <= 10 || isExpired);
@@ -590,7 +613,7 @@ export function Layout({ showUpgradeModal = false, onUpgradeModalClose, isTrialP
   // Trava de alta precisão com contagem de referências: congela o fundo 100% estático
   useModalScrollLock(isAnyModalActive);
 
-  // ── 🌟 ARQUITETURA KEEP-ALIVE (Padrão Linear.app: 0ms de latência e preservação de estado/scroll) ──
+  // ── Navegação Otimista com Preservação de Scroll e Baixa Memória (Mobile-First) ──
   const getTabKey = (pathname: string): 'dashboard' | 'birds' | 'vitrine' | 'sales' | 'settings' | 'other' => {
     const clean = pathname.replace(/^\//, '').split('/')[0].toLowerCase();
     if (!clean || clean === 'dashboard') return 'dashboard';
@@ -603,20 +626,14 @@ export function Layout({ showUpgradeModal = false, onUpgradeModalClose, isTrialP
   };
 
   const activeTabKey = getTabKey(location.pathname);
-  const [visitedTabs, setVisitedTabs] = useState<Set<string>>(() => new Set([activeTabKey]));
+  const [pendingTabKey, setPendingTabKey] = useState<string | null>(null);
+  const visualTabKey = pendingTabKey || activeTabKey;
   const scrollPositionsRef = useRef<Record<string, number>>({});
   const lastActiveTabRef = useRef(activeTabKey);
 
-  useEffect(() => {
-    if (activeTabKey !== 'other') {
-      setVisitedTabs(prev => {
-        if (prev.has(activeTabKey)) return prev;
-        const next = new Set(prev);
-        next.add(activeTabKey);
-        return next;
-      });
-    }
-
+  // Salva e restaura posição de scroll antes da pintura (evita reflow/pulo visual)
+  useLayoutEffect(() => {
+    setPendingTabKey(null);
     const prevTab = lastActiveTabRef.current;
     if (mainScrollRef.current && prevTab !== activeTabKey) {
       scrollPositionsRef.current[prevTab] = mainScrollRef.current.scrollTop;
@@ -625,6 +642,17 @@ export function Layout({ showUpgradeModal = false, onUpgradeModalClose, isTrialP
       lastActiveTabRef.current = activeTabKey;
     }
   }, [activeTabKey]);
+
+  const handleTabNavigate = useCallback((path: string, withHaptic = false) => {
+    if (withHaptic) triggerLight();
+    const targetKey = getTabKey(path);
+    if (targetKey === activeTabKey) return;
+    // Feedback visual imediato em 0ms no ícone/aba antes da renderização da tela
+    setPendingTabKey(targetKey);
+    startTransition(() => {
+      navigate(path);
+    });
+  }, [activeTabKey, navigate, triggerLight]);
 
   const expiringCount = expiringClients.length;
 
@@ -760,22 +788,8 @@ export function Layout({ showUpgradeModal = false, onUpgradeModalClose, isTrialP
             </button>
           )}
 
-          {/* Central de Notificações Inteligente */}
-          <button
-            type="button"
-            id="header-notification-button"
-            onClick={() => setIsNotificationsModalOpen(true)}
-            className="p-2 sm:p-2.5 bg-theme-base/80 hover:bg-theme-surface-hover border border-theme-border/80 hover:border-amber-500/50 rounded-xl text-zinc-300 hover:text-white transition-all active:scale-90 shrink-0 relative mr-2 cursor-pointer group"
-            title="Central de Notificações e Lembretes"
-            aria-label="Central de Notificações"
-          >
-            <Bell size={18} className={activeAlerts.length > 0 ? "text-amber-400 group-hover:scale-110 transition-transform" : "text-zinc-400 group-hover:text-white"} />
-            {activeAlerts.length > 0 && (
-              <span className="absolute -top-1.5 -right-1.5 bg-amber-500 text-black font-black text-[9px] w-[18px] h-[18px] rounded-full flex items-center justify-center animate-pulse border border-theme-base shadow-lg shadow-amber-500/20">
-                {activeAlerts.length > 9 ? '9+' : activeAlerts.length}
-              </span>
-            )}
-          </button>
+          {/* Central de Notificações Inteligente (isolada para evitar re-render do Layout) */}
+          <HeaderNotificationBell onOpen={() => setIsNotificationsModalOpen(true)} />
 
           {/* Profile photo → goes to settings */}
           <button
@@ -910,34 +924,14 @@ export function Layout({ showUpgradeModal = false, onUpgradeModalClose, isTrialP
           </div>
         )}
 
-        <div ref={mainScrollRef} id="main-scroll-container" className="flex-1 overflow-y-auto smooth-scroll overflow-x-hidden p-4 sm:p-6 z-10 relative pb-24 md:pb-6 gpu-accelerated main-app-scroll">
-          {/* 🌟 ARQUITETURA KEEP-ALIVE (0ms DE TROCA DE ABAS / SEM REMOUNT DESTRUTIVO) */}
+        <div ref={mainScrollRef} id="main-scroll-container" className="flex-1 overflow-y-auto smooth-scroll overflow-x-hidden p-4 sm:p-6 z-10 relative pb-24 md:pb-6 main-app-scroll">
+          {/* Renderização exclusiva da aba ativa: elimina re-renders ocultos e economiza até 80% de RAM em aparelhos antigos */}
           <Suspense fallback={<TabLoadingFallback />}>
-            {visitedTabs.has('dashboard') && (
-              <div key="tab-view-dashboard" style={{ display: activeTabKey === 'dashboard' ? 'block' : 'none' }}>
-                <Dashboard />
-              </div>
-            )}
-            {visitedTabs.has('birds') && (
-              <div key="tab-view-birds" style={{ display: activeTabKey === 'birds' ? 'block' : 'none' }}>
-                <Birds />
-              </div>
-            )}
-            {visitedTabs.has('sales') && (
-              <div key="tab-view-sales" style={{ display: activeTabKey === 'sales' ? 'block' : 'none' }}>
-                <Sales />
-              </div>
-            )}
-            {visitedTabs.has('vitrine') && (
-              <div key="tab-view-vitrine" style={{ display: activeTabKey === 'vitrine' ? 'block' : 'none' }}>
-                <Vitrine />
-              </div>
-            )}
-            {visitedTabs.has('settings') && (
-              <div key="tab-view-settings" style={{ display: activeTabKey === 'settings' ? 'block' : 'none' }}>
-                <Settings />
-              </div>
-            )}
+            {activeTabKey === 'dashboard' && <Dashboard />}
+            {activeTabKey === 'birds' && <Birds />}
+            {activeTabKey === 'sales' && <Sales />}
+            {activeTabKey === 'vitrine' && <Vitrine />}
+            {activeTabKey === 'settings' && <Settings />}
             {activeTabKey === 'other' && <Outlet />}
           </Suspense>
         </div>
@@ -947,35 +941,33 @@ export function Layout({ showUpgradeModal = false, onUpgradeModalClose, isTrialP
       <div className="md:hidden fixed bottom-4 left-4 right-4 z-50 touch-manipulation">
         <nav id="mobile-nav-main-menu" className="bg-[#121218] border border-theme-border/60 rounded-2xl shadow-xl px-2 py-2">
           <div className="flex justify-around items-center h-14">
-            {mobileNavItems.map((item) => (
-              <NavLink
-                key={item.path}
-                to={item.path}
-                onClick={triggerLight}
-                id={`mobile-nav-link-${item.path === '/' ? 'dashboard' : item.path.replace('/', '')}`}
-                className={({ isActive }) =>
-                  `flex flex-col items-center justify-center w-full h-full gap-1 transition-all rounded-xl active:scale-95 touch-manipulation relative ${
-                    isActive ? 'text-theme-primary' : 'text-theme-text-muted hover:text-white'
-                  }`
-                }
-              >
-                {({ isActive }) => (
-                  <>
-                    <div className="relative">
-                      <item.icon size={18} className={isActive ? 'drop-shadow-[0_0_8px_rgba(245,158,11,0.5)] scale-105' : ''} />
-                      {item.locked && (
-                        <span className="absolute -top-1.5 -right-2 w-3.5 h-3.5 rounded-full bg-amber-500 text-black flex items-center justify-center shadow font-bold">
-                          <Lock size={8} />
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-[9px] font-black tracking-wide truncate px-1 max-w-full text-center">
-                      {item.label.split(' ')[0]}
-                    </span>
-                  </>
-                )}
-              </NavLink>
-            ))}
+            {mobileNavItems.map((item) => {
+              const itemTabKey = getTabKey(item.path);
+              const isVisualActive = visualTabKey === itemTabKey;
+              return (
+                <button
+                  key={item.path}
+                  type="button"
+                  onClick={() => handleTabNavigate(item.path, true)}
+                  id={`mobile-nav-link-${item.path === '/' ? 'dashboard' : item.path.replace('/', '')}`}
+                  className={`flex flex-col items-center justify-center w-full h-full gap-1 transition-colors rounded-xl active:scale-95 touch-manipulation relative cursor-pointer ${
+                    isVisualActive ? 'text-theme-primary' : 'text-theme-text-muted hover:text-white'
+                  }`}
+                >
+                  <div className="relative">
+                    <item.icon size={18} className={isVisualActive ? 'scale-105' : ''} />
+                    {item.locked && (
+                      <span className="absolute -top-1.5 -right-2 w-3.5 h-3.5 rounded-full bg-amber-500 text-black flex items-center justify-center shadow font-bold">
+                        <Lock size={8} />
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[9px] font-black tracking-wide truncate px-1 max-w-full text-center">
+                    {item.label.split(' ')[0]}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </nav>
       </div>

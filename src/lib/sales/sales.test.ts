@@ -5,7 +5,7 @@ import {
 } from './money';
 import {
   registerMovement, reverseMovement, markReceived, reconcileLedger, mergeLedgers,
-  isBirdActive, findActiveTerminal, isValidISODate, addDaysISO, sanitizeText, normalizePhone,
+  isBirdActive, findActiveTerminal, isValidISODate, addDaysISO, sanitizeText, normalizePhone, isCounted,
 } from './ledger';
 import { summarize, monthlySeries, pendingReceivables, filterHistory, rangeForPeriod, csvCell, movementsToCSV, buildDynamicChartSeries } from './aggregate';
 import { normalizeDateToISO } from '../dates';
@@ -247,6 +247,431 @@ describe('mergeLedgers', () => {
     expect(merged).toHaveLength(3);
     expect(merged.find(m => m.id === 'a')?.valorCentavos).toBe(900);
     expect(merged.find(m => m.id === 'b')?.valorCentavos).toBe(500);
+  });
+});
+
+describe('mergeLedgers — estados protegidos', () => {
+  const mk = (over: Partial<BirdMovement> = {}): BirdMovement => ({
+    id: 'm1', birdId: 'b1', tipo: 'venda', motivo: 'venda', data: '2026-10-01', valorCentavos: 10000,
+    comprador: { nome: 'Ana', contato: '119' }, pagamento: 'pix', statusPagamento: 'pendente',
+    snapshot: { anilha: 'A-1', nome: 'Pedro', raca: 'Mura', sexo: 'Macho' },
+    createdAt: 1, updatedAt: 100, deviceId: 'd1', ...over,
+  });
+  const one = (list: BirdMovement[]) => list.find(m => m.id === 'm1')!;
+
+  it('estorno permanece mesmo contra versão antiga e MAIS NOVA sem estorno', () => {
+    const rev = mk({ estornado: true, estornoMotivo: 'Desistiu', estornadoEm: '2026-10-05', updatedAt: 100 });
+    const stale = mk({ updatedAt: 999 });
+    for (const merged of [mergeLedgers([rev], [stale]), mergeLedgers([stale], [rev])]) {
+      const m = one(merged);
+      expect(m.estornado).toBe(true);
+      expect(m.estornoMotivo).toBe('Desistiu');
+      expect(m.estornadoEm).toBe('2026-10-05');
+      expect(m.flags?.conflito).toBeUndefined();
+    }
+  });
+
+  it('pagamento confirmado não regride para pendente', () => {
+    const paid = mk({ statusPagamento: 'pago', dataRecebimento: '2026-10-03', updatedAt: 100 });
+    const stale = mk({ statusPagamento: 'pendente', updatedAt: 500 });
+    for (const merged of [mergeLedgers([paid], [stale]), mergeLedgers([stale], [paid])]) {
+      expect(one(merged).statusPagamento).toBe('pago');
+      expect(one(merged).dataRecebimento).toBe('2026-10-03');
+    }
+  });
+
+  it('venda paga e estornada preserva ambos e sai dos totais', () => {
+    const paid = mk({ statusPagamento: 'pago', dataRecebimento: '2026-10-03', updatedAt: 100 });
+    const rev = mk({ estornado: true, estornoMotivo: 'Erro', estornadoEm: '2026-10-06', statusPagamento: 'pendente', updatedAt: 200 });
+    const m = one(mergeLedgers([paid], [rev]));
+    expect(m.estornado).toBe(true);
+    expect(m.statusPagamento).toBe('pago');
+    expect(m.dataRecebimento).toBe('2026-10-03');
+    expect(isCounted(m)).toBe(false);
+    expect(summarize([m]).receita).toBe(0);
+  });
+
+  it('motivo/data de estorno e data de recebimento existentes não são apagados por versão mais nova sem eles', () => {
+    const rich = mk({ estornado: true, estornoMotivo: 'X', estornadoEm: '2026-10-05', statusPagamento: 'pago', dataRecebimento: '2026-10-02', updatedAt: 100 });
+    const bare = mk({ estornado: true, statusPagamento: 'pago', updatedAt: 300 });
+    const m = one(mergeLedgers([rich], [bare]));
+    expect(m.estornoMotivo).toBe('X');
+    expect(m.estornadoEm).toBe('2026-10-05');
+    expect(m.dataRecebimento).toBe('2026-10-02');
+  });
+
+  it('preserva comprador, snapshot e demais campos', () => {
+    const old = mk({ statusPagamento: 'pago', dataRecebimento: '2026-10-02', observacao: 'obs', updatedAt: 100 });
+    const newer = mk({ comprador: undefined, estornado: true, updatedAt: 200 });
+    const m = one(mergeLedgers([old], [newer]));
+    expect(m.comprador).toEqual({ nome: 'Ana', contato: '119' });
+    expect(m.snapshot.anilha).toBe('A-1');
+    expect(m.birdId).toBe('b1');
+    expect(m.valorCentavos).toBe(10000);
+    expect(m.pagamento).toBe('pix');
+  });
+
+  it('valores divergentes sem critério (mesmo updatedAt) sinalizam conflito e não ordenam por serverRevision', () => {
+    const a = mk({ valorCentavos: 10000, updatedAt: 100, serverRevision: 9 });
+    const b = mk({ valorCentavos: 20000, updatedAt: 100, serverRevision: 1 });
+    const m = one(mergeLedgers([a], [b]));
+    expect(m.flags?.conflito).toBe(true);
+    expect(m.serverRevision).toBe(9); // não foi usada para desempatar: vence a versão já presente
+    expect(isCounted(m)).toBe(false);
+  });
+
+  it('diferença de updatedAt mantém o comportamento anterior (mais novo vence, sem conflito)', () => {
+    const m = one(mergeLedgers([mk({ valorCentavos: 100, updatedAt: 1 })], [mk({ valorCentavos: 900, updatedAt: 9 })]));
+    expect(m.valorCentavos).toBe(900);
+    expect(m.flags?.conflito).toBeUndefined();
+  });
+
+  it('repetir o merge não desfaz estados protegidos', () => {
+    const rev = mk({ estornado: true, estornoMotivo: 'Z', estornadoEm: '2026-10-05', statusPagamento: 'pago', dataRecebimento: '2026-10-02', updatedAt: 100 });
+    const stale = mk({ updatedAt: 800 });
+    let acc = mergeLedgers([rev], [stale]);
+    for (let i = 0; i < 3; i++) acc = mergeLedgers(acc, [stale]);
+    acc = mergeLedgers([stale], acc);
+    const m = one(acc);
+    expect(m.estornado).toBe(true);
+    expect(m.estornoMotivo).toBe('Z');
+    expect(m.estornadoEm).toBe('2026-10-05');
+    expect(m.statusPagamento).toBe('pago');
+    expect(m.dataRecebimento).toBe('2026-10-02');
+    expect(acc).toHaveLength(1);
+  });
+
+  it('preserva duplicado e legado mesmo quando aparecem em versoes diferentes e em ambas as ordens', () => {
+    const a = mk({ flags: { legado: true }, updatedAt: 100 });
+    const b = mk({ flags: { duplicado: true }, updatedAt: 200 });
+
+    const m1 = one(mergeLedgers([a], [b]));
+    expect(m1.flags?.legado).toBe(true);
+    expect(m1.flags?.duplicado).toBe(true);
+
+    const m2 = one(mergeLedgers([b], [a]));
+    expect(m2.flags?.legado).toBe(true);
+    expect(m2.flags?.duplicado).toBe(true);
+  });
+
+  it('duas versoes pagas com datas de recebimento diferentes sinalizam divergencia sem retirar receita', () => {
+    const p1 = mk({ statusPagamento: 'pago', dataRecebimento: '2026-10-05', updatedAt: 100 });
+    const p2 = mk({ statusPagamento: 'pago', dataRecebimento: '2026-10-08', updatedAt: 200 });
+
+    for (const merged of [mergeLedgers([p1], [p2]), mergeLedgers([p2], [p1])]) {
+      const m = one(merged);
+      expect(m.statusPagamento).toBe('pago');
+      expect(m.dataRecebimento).toBe('2026-10-08');
+      expect(m.dataRecebimentoAlt).toEqual(['2026-10-05']);
+      expect(m.flags?.divergenciaDataRecebimento).toBe(true);
+      expect(m.flags?.conflito).toBeUndefined(); // NAO marca conflito fatal
+      expect(isCounted(m)).toBe(true); // NAO provoca perda de receita
+      expect(summarize([m]).receita).toBe(10000); // Faturamento preservado
+    }
+  });
+
+  it('merge com horarios iguais em ambas as ordens preserva campos existentes', () => {
+    const a = mk({ comprador: { nome: 'Joao', contato: '11' }, observacao: 'nota A', updatedAt: 100 });
+    const b = mk({ comprador: undefined, observacao: undefined, statusAnterior: 'Adulto', updatedAt: 100 });
+
+    const m1 = one(mergeLedgers([a], [b]));
+    expect(m1.comprador).toEqual({ nome: 'Joao', contato: '11' });
+    expect(m1.observacao).toBe('nota A');
+    expect(m1.statusAnterior).toBe('Adulto');
+
+    const m2 = one(mergeLedgers([b], [a]));
+    expect(m2.comprador).toEqual({ nome: 'Joao', contato: '11' });
+    expect(m2.observacao).toBe('nota A');
+    expect(m2.statusAnterior).toBe('Adulto');
+  });
+
+  it('preserva cumulativamente tres motivos de estorno distintos em estornoMotivosAlt', () => {
+    const v1 = mk({ estornado: true, estornoMotivo: 'Motivo A', updatedAt: 100 });
+    const v2 = mk({ estornado: true, estornoMotivo: 'Motivo B', updatedAt: 200 });
+    const v3 = mk({ estornado: true, estornoMotivo: 'Motivo C', updatedAt: 300 });
+
+    const m = one(mergeLedgers(mergeLedgers([v1], [v2]), [v3]));
+    expect(m.estornado).toBe(true);
+    expect(m.estornoMotivo).toBe('Motivo C'); // Vence a mais recente
+    expect(m.estornoMotivosAlt).toEqual(['Motivo A', 'Motivo B']);
+    expect(m.flags?.conflito).toBe(true);
+  });
+
+  it('preserva cumulativamente tres datas de estorno distintas em estornadoEmAlt', () => {
+    const v1 = mk({ estornado: true, estornadoEm: '2026-10-01', updatedAt: 100 });
+    const v2 = mk({ estornado: true, estornadoEm: '2026-10-02', updatedAt: 200 });
+    const v3 = mk({ estornado: true, estornadoEm: '2026-10-03', updatedAt: 300 });
+
+    const m = one(mergeLedgers(mergeLedgers([v1], [v2]), [v3]));
+    expect(m.estornado).toBe(true);
+    expect(m.estornadoEm).toBe('2026-10-03');
+    expect(m.estornadoEmAlt).toEqual(['2026-10-01', '2026-10-02']);
+    expect(m.flags?.conflito).toBe(true);
+  });
+
+  it('faz a uniao acumulativa de alternativas ja existentes em ambos os lados', () => {
+    const a = mk({
+      estornado: true,
+      estornoMotivo: 'M1',
+      estornoMotivosAlt: ['M2'],
+      estornadoEm: '2026-10-01',
+      estornadoEmAlt: ['2026-10-02'],
+      snapshotAlt: { nome: ['Nome Antigo'] },
+      updatedAt: 100,
+    });
+    const b = mk({
+      estornado: true,
+      estornoMotivo: 'M3',
+      estornoMotivosAlt: ['M2', 'M4'],
+      estornadoEm: '2026-10-03',
+      estornadoEmAlt: ['2026-10-01'],
+      snapshot: { anilha: 'A-1', nome: 'Nome B', raca: 'Mura', sexo: 'Macho' },
+      snapshotAlt: { nome: ['Nome Mais Antigo'] },
+      updatedAt: 200,
+    });
+
+    const m = one(mergeLedgers([a], [b]));
+    expect(m.estornoMotivo).toBe('M3');
+    expect(m.estornoMotivosAlt).toEqual(['M1', 'M2', 'M4']);
+    expect(m.estornadoEm).toBe('2026-10-03');
+    expect(m.estornadoEmAlt).toEqual(['2026-10-01', '2026-10-02']);
+    expect(m.snapshot.nome).toBe('Nome B');
+    expect(m.snapshotAlt?.nome).toEqual(['Nome Antigo', 'Nome Mais Antigo', 'Pedro']);
+  });
+
+  it('preserva os textos originais exatamente sem aplicar trim nos dados gravados', () => {
+    const a = mk({ estornado: true, estornoMotivo: '  Motivo com espacos  ', updatedAt: 100 });
+    const b = mk({ estornado: true, estornoMotivo: 'Outro Motivo', updatedAt: 200 });
+
+    const m = one(mergeLedgers([a], [b]));
+    expect(m.estornoMotivo).toBe('Outro Motivo');
+    expect(m.estornoMotivosAlt).toEqual(['  Motivo com espacos  ']);
+  });
+
+  it('preserva tres ou mais variantes de snapshot em snapshotAlt', () => {
+    const v1 = mk({ snapshot: { anilha: 'BR-1', nome: 'Galo Alpha', raca: 'Mura', sexo: 'Macho' }, updatedAt: 100 });
+    const v2 = mk({ snapshot: { anilha: 'BR-2', nome: 'Galo Beta', raca: 'Shamo', sexo: 'Macho' }, updatedAt: 200 });
+    const v3 = mk({ snapshot: { anilha: 'BR-3', nome: 'Galo Gamma', raca: 'Combatente', sexo: 'Macho' }, updatedAt: 300 });
+
+    const m = one(mergeLedgers(mergeLedgers([v1], [v2]), [v3]));
+    expect(m.snapshot.anilha).toBe('BR-3');
+    expect(m.snapshot.nome).toBe('Galo Gamma');
+    expect(m.snapshot.raca).toBe('Combatente');
+    expect(m.snapshotAlt?.anilha).toEqual(['BR-1', 'BR-2']);
+    expect(m.snapshotAlt?.nome).toEqual(['Galo Alpha', 'Galo Beta']);
+    expect(m.snapshotAlt?.raca).toEqual(['Mura', 'Shamo']);
+    expect(m.snapshotAlt?.sexo).toBeUndefined(); // Sexo era igual ('Macho'), sem divergencia
+    expect(m.flags?.divergenciaSnapshot).toBe(true);
+    expect(isCounted(m)).toBe(true);
+  });
+
+  it('realiza heranca seletiva campo a campo quando campos estao vazios', () => {
+    const winner = mk({
+      snapshot: { anilha: 'A-10', nome: '', raca: '', sexo: '' },
+      updatedAt: 200,
+    });
+    const loser = mk({
+      snapshot: { anilha: 'A-10', nome: 'Galo Herdeiro', raca: 'Mura', sexo: 'Femea' },
+      updatedAt: 100,
+    });
+
+    const m = one(mergeLedgers([winner], [loser]));
+    expect(m.snapshot.anilha).toBe('A-10');
+    expect(m.snapshot.nome).toBe('Galo Herdeiro');
+    expect(m.snapshot.raca).toBe('Mura');
+    expect(m.snapshot.sexo).toBe('Femea');
+    expect(m.snapshotAlt).toBeUndefined();
+    expect(m.flags?.divergenciaSnapshot).toBeFalsy();
+  });
+
+  it('permutaçoes de tres versoes convergem os conjuntos de alternativas', () => {
+    const v1 = mk({ estornado: true, estornoMotivo: 'Razao 1', updatedAt: 100 });
+    const v2 = mk({ estornado: true, estornoMotivo: 'Razao 2', updatedAt: 200 });
+    const v3 = mk({ estornado: true, estornoMotivo: 'Razao 3', updatedAt: 300 });
+
+    const m12_3 = one(mergeLedgers(mergeLedgers([v1], [v2]), [v3]));
+    const m31_2 = one(mergeLedgers(mergeLedgers([v3], [v1]), [v2]));
+    const m23_1 = one(mergeLedgers(mergeLedgers([v2], [v3]), [v1]));
+
+    for (const m of [m12_3, m31_2, m23_1]) {
+      expect(m.estornoMotivo).toBe('Razao 3');
+      expect(m.estornoMotivosAlt).toEqual(['Razao 1', 'Razao 2']);
+      expect(m.flags?.conflito).toBe(true);
+    }
+  });
+
+  it('idempotencia: repetiçoes sucessivas de merge nao multiplicam alternativas', () => {
+    const a = mk({ estornado: true, estornoMotivo: 'M1', updatedAt: 100 });
+    const b = mk({ estornado: true, estornoMotivo: 'M2', updatedAt: 200 });
+
+    let acc = mergeLedgers([a], [b]);
+    for (let i = 0; i < 5; i++) {
+      acc = mergeLedgers(acc, [a]);
+      acc = mergeLedgers(acc, [b]);
+    }
+    const m = one(acc);
+    expect(m.estornoMotivo).toBe('M2');
+    expect(m.estornoMotivosAlt).toEqual(['M1']);
+    expect(acc).toHaveLength(1);
+  });
+
+  it('preserva faturamento e isCounted mesmo com multiplas divergencias de snapshot', () => {
+    const a = mk({ snapshot: { anilha: 'A1', nome: 'Galo A', raca: 'Mura', sexo: 'Macho' }, updatedAt: 100 });
+    const b = mk({ snapshot: { anilha: 'A2', nome: 'Galo B', raca: 'Shamo', sexo: 'Femea' }, updatedAt: 200 });
+
+    const m = one(mergeLedgers([a], [b]));
+    expect(m.flags?.divergenciaSnapshot).toBe(true);
+    expect(m.flags?.conflito).toBeUndefined();
+    expect(isCounted(m)).toBe(true);
+    expect(summarize([m]).receita).toBe(10000);
+  });
+
+  it('movimentos nao estornados nao alteram nem preenchem indevidamente campos de estorno', () => {
+    const a = mk({ estornado: false, updatedAt: 100 });
+    const b = mk({ estornado: undefined, updatedAt: 200 });
+
+    const m = one(mergeLedgers([a], [b]));
+    expect(m.estornado).toBeFalsy();
+    expect(m.estornoMotivo).toBeUndefined();
+    expect(m.estornoMotivosAlt).toBeUndefined();
+    expect(m.estornadoEm).toBeUndefined();
+    expect(m.estornadoEmAlt).toBeUndefined();
+  });
+
+  it('coleçoes com apenas um valor ou motivos iguais nao geram conflito nem alternativas', () => {
+    const a = mk({ estornado: true, estornoMotivo: 'Mesmo Motivo', estornadoEm: '2026-10-10', updatedAt: 100 });
+    const b = mk({ estornado: true, estornoMotivo: 'Mesmo Motivo', estornadoEm: '2026-10-10', updatedAt: 200 });
+
+    const m = one(mergeLedgers([a], [b]));
+    expect(m.estornado).toBe(true);
+    expect(m.estornoMotivo).toBe('Mesmo Motivo');
+    expect(m.estornoMotivosAlt).toBeUndefined();
+    expect(m.estornadoEm).toBe('2026-10-10');
+    expect(m.estornadoEmAlt).toBeUndefined();
+    expect(m.flags?.conflito).toBeUndefined();
+  });
+
+  it('preserva campos complementares do snapshot (imagem, valorVenda, valorEstimado, vitrinePrice)', () => {
+    const winner = mk({
+      snapshot: { anilha: 'A-1', nome: 'N', raca: 'R', sexo: 'S', valorVenda: 5000 },
+      updatedAt: 200,
+    });
+    const loser = mk({
+      snapshot: {
+        anilha: 'A-1',
+        nome: 'N',
+        raca: 'R',
+        sexo: 'S',
+        imagem: 'foto.jpg',
+        valorEstimado: 3000,
+        vitrinePrice: '4000',
+      },
+      updatedAt: 100,
+    });
+
+    const m = one(mergeLedgers([winner], [loser]));
+    expect(m.snapshot.imagem).toBe('foto.jpg');
+    expect(m.snapshot.valorVenda).toBe(5000);
+    expect(m.snapshot.valorEstimado).toBe(3000);
+    expect(m.snapshot.vitrinePrice).toBe('4000');
+  });
+
+  it('preserva uniao acumulativa de todas as flags booleanas via OR', () => {
+    const a = mk({ flags: { legado: true, divergenciaDataRecebimento: true }, updatedAt: 100 });
+    const b = mk({ flags: { duplicado: true }, updatedAt: 200 });
+
+    const m = one(mergeLedgers([a], [b]));
+    expect(m.flags?.legado).toBe(true);
+    expect(m.flags?.duplicado).toBe(true);
+    expect(m.flags?.divergenciaDataRecebimento).toBe(true);
+  });
+
+  it('preserva cumulativamente tres ou mais datas de recebimento distintas em dataRecebimentoAlt', () => {
+    const v1 = mk({ statusPagamento: 'pago', dataRecebimento: '2026-10-01', updatedAt: 100 });
+    const v2 = mk({ statusPagamento: 'pago', dataRecebimento: '2026-10-02', updatedAt: 200 });
+    const v3 = mk({ statusPagamento: 'pago', dataRecebimento: '2026-10-03', updatedAt: 300 });
+
+    const m = one(mergeLedgers(mergeLedgers([v1], [v2]), [v3]));
+    expect(m.statusPagamento).toBe('pago');
+    expect(m.dataRecebimento).toBe('2026-10-03');
+    expect(m.dataRecebimentoAlt).toEqual(['2026-10-01', '2026-10-02']);
+    expect(m.flags?.divergenciaDataRecebimento).toBe(true);
+  });
+
+  it('faz a uniao acumulativa de dataRecebimentoAlt preexistente em ambos os lados', () => {
+    const a = mk({
+      statusPagamento: 'pago',
+      dataRecebimento: '2026-10-01',
+      dataRecebimentoAlt: ['2026-10-02'],
+      updatedAt: 100,
+    });
+    const b = mk({
+      statusPagamento: 'pago',
+      dataRecebimento: '2026-10-04',
+      dataRecebimentoAlt: ['2026-10-02', '2026-10-03'],
+      updatedAt: 200,
+    });
+
+    const m = one(mergeLedgers([a], [b]));
+    expect(m.dataRecebimento).toBe('2026-10-04');
+    expect(m.dataRecebimentoAlt).toEqual(['2026-10-01', '2026-10-02', '2026-10-03']);
+    expect(m.flags?.divergenciaDataRecebimento).toBe(true);
+  });
+
+  it('versao vencedora pendente nao anula nem substitui a data de versao perdedora paga', () => {
+    const pendingWinner = mk({
+      statusPagamento: 'pendente',
+      dataRecebimento: '2026-10-99', // data espuria em versao pendente
+      dataRecebimentoAlt: ['2026-10-88'],
+      updatedAt: 200,
+    });
+    const paidLoser = mk({
+      statusPagamento: 'pago',
+      dataRecebimento: '2026-10-05',
+      updatedAt: 100,
+    });
+
+    const m = one(mergeLedgers([pendingWinner], [paidLoser]));
+    expect(m.statusPagamento).toBe('pago'); // Absorve pagamento
+    expect(m.dataRecebimento).toBe('2026-10-05'); // Data da versao PAGA e eleita principal
+    expect(m.dataRecebimentoAlt).toBeUndefined(); // Dados de versao pendente sao ignorados
+    expect(m.flags?.divergenciaDataRecebimento).toBeFalsy();
+  });
+
+  it('versao pendente com data preenchida mas sem confirmacao de pagamento e ignorada', () => {
+    const a = mk({ statusPagamento: 'pendente', dataRecebimento: '2026-10-01', updatedAt: 100 });
+    const b = mk({ statusPagamento: 'pendente', dataRecebimento: '2026-10-02', updatedAt: 200 });
+
+    const m = one(mergeLedgers([a], [b]));
+    expect(m.statusPagamento).toBe('pendente');
+    expect(m.dataRecebimento).toBeUndefined();
+    expect(m.dataRecebimentoAlt).toBeUndefined();
+    expect(m.flags?.divergenciaDataRecebimento).toBeFalsy();
+  });
+
+  it('duas versoes pagas com a mesma data nao geram divergencia nem preenchem dataRecebimentoAlt', () => {
+    const p1 = mk({ statusPagamento: 'pago', dataRecebimento: '2026-10-05', updatedAt: 100 });
+    const p2 = mk({ statusPagamento: 'pago', dataRecebimento: '2026-10-05', updatedAt: 200 });
+
+    const m = one(mergeLedgers([p1], [p2]));
+    expect(m.dataRecebimento).toBe('2026-10-05');
+    expect(m.dataRecebimentoAlt).toBeUndefined();
+    expect(m.flags?.divergenciaDataRecebimento).toBeFalsy();
+  });
+
+  it('merge repetido com divergencia de data de recebimento e estritamente idempotente', () => {
+    const p1 = mk({ statusPagamento: 'pago', dataRecebimento: '2026-10-05', updatedAt: 100 });
+    const p2 = mk({ statusPagamento: 'pago', dataRecebimento: '2026-10-08', updatedAt: 200 });
+
+    let acc = mergeLedgers([p1], [p2]);
+    for (let i = 0; i < 5; i++) {
+      acc = mergeLedgers(acc, [p1]);
+      acc = mergeLedgers(acc, [p2]);
+    }
+    const m = one(acc);
+    expect(m.dataRecebimento).toBe('2026-10-08');
+    expect(m.dataRecebimentoAlt).toEqual(['2026-10-05']);
+    expect(acc).toHaveLength(1);
   });
 });
 

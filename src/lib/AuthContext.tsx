@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import type { User, Session } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import localforage from 'localforage';
+import { haltAndInvalidateSync } from './syncQueue';
 
 // ── Admin identity loaded from environment variables (never hardcoded in source) ──
 export const ADMIN_CPF = import.meta.env.VITE_ADMIN_CPF || '14477751630';
@@ -748,6 +749,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const signOut = async () => {
+    // Stage 2.2A: Invalida imediatamente requisições e época de sync para isolamento total da conta.
+    // Passa o UID real da sessão (session.user.id) em vez do ID sanitizado do user object,
+    // para garantir que a mensagem de invalidação identifique a sessão real que está sendo encerrada.
+    const realSessionUid = (session as any)?.user?.id || user?.id;
+    haltAndInvalidateSync(realSessionUid);
+
     // 1. Resposta instantânea (0ms): desconecta da UI imediatamente
     setUser(null);
     setSession(null);

@@ -893,7 +893,7 @@ export function Sales() {
       {/* ── MODAL DEFINIR / EDITAR VALOR DA VENDA ── */}
       {editingMovement && (
         <div 
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 animate-fade-in"
           onClick={() => !isSavingPrice && setEditingMovement(null)}
         >
           <div 

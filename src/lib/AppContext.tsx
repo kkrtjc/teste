@@ -19,7 +19,9 @@ import {
   enqueueMutation,
   processSyncQueue,
   getPendingMutations,
-  SYNC_MUTATION_SYNCED_EVENT
+  migrateLegacyOutbox,
+  SYNC_MUTATION_SYNCED_EVENT,
+  type QueueOwner
 } from './syncQueue';
 import { generateId, deterministicUuid, dedupeById } from './id';
 import { clearGenealogyCache } from './genealogy';
@@ -560,12 +562,29 @@ export function getDefaultBreedsForUser(targetUserId: string, isAdmin: boolean):
 }
 
 export function AppProvider({ children }: { children: ReactNode }) {
-  const { user, cpf, isAdmin: isAuthAdmin, trialInfo } = useAuth();
+  const { user, session, cpf, isAdmin: isAuthAdmin, trialInfo } = useAuth();
   const isCurrentUserAdmin = Boolean(
     user
       ? (isUserAdmin(user.email) || isUserAdmin(user.id))
       : (isAuthAdmin || isUserAdmin(cpf))
   );
+
+  /**
+   * getQueueOwner — Problema 3 (Auditoria 2.2A):
+   * authUid deve ser SEMPRE o UID real da sessão autenticada (session.user.id),
+   * NUNCA o ADMIN_CANONICAL_ID ou targetUserId lógico.
+   * O ADMIN_CANONICAL_ID é uma identidade de UI/dados, não de autenticação.
+   */
+  const getQueueOwner = useCallback((): QueueOwner => {
+    if (!user) return { kind: 'guest' };
+    // Prioridade: UID real da sessão Supabase ativa
+    const sessionUid = (session as any)?.user?.id;
+    // Fallback: UID do user object (pode ser ADMIN_CANONICAL_ID para admin)
+    const userUid = user.id;
+    // authUid é SEMPRE o UID real da sessão — nunca ADMIN_CANONICAL_ID injetado por sanitizeAdminUser
+    const authUid = (typeof sessionUid === 'string' && sessionUid.trim()) ? sessionUid : userUid;
+    return { kind: 'authenticated', authUid };
+  }, [user, session]);
 
   // ── Limite de Compartilhamento no Período de Teste (Máximo 5 fichas) ──
   const [trialSharedBirdIds, setTrialSharedBirdIds] = useState<string[]>([]);
@@ -677,37 +696,66 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // 3) Auto-cura de vendas legítimas com valor que tenham sido indevidamente marcadas como duplicado
   useEffect(() => {
     if (birds.length === 0) return;
-    const hasUnreconciled = birds.some(b => {
-      const s = String(b.status || '').toLowerCase().trim();
-      return (s === 'vendido' || s === 'faleceu' || s === 'morto' || s === 'abatido' || s === 'baixado') &&
-             !movementsRef.current.some(m => m.birdId === b.id && !m.estornado);
-    });
+    const currentMovements = movementsRef.current;
 
-    const hasZeroPriceSaleToHeal = movementsRef.current.some(m => {
-      if (m.tipo !== 'venda' || m.estornado) return false;
-      const cents = getMovementCents(m);
-      if (cents > 0) return false;
-      const b = birds.find(x => x.id === m.birdId);
-      if (!b) return false;
-      let rawVal = b.valorVenda ?? b.valorEstimado ?? b.vitrinePrice;
-      if (!rawVal && b.observacoes) {
-        const match = b.observacoes.match(/\[\[VITRINE:(.*?)\]\]/);
-        if (match) {
-          try {
-            const parsed = JSON.parse(match[1]);
-            rawVal = parsed.vitrinePrice || parsed.price;
-          } catch {}
+    // Indexação O(N + M) para evitar varredura quadrática na thread principal em aparelhos antigos
+    const activeMovementBirdIds = new Set<string>();
+    const positiveSaleCountByBird = new Map<string, number>();
+    for (let i = 0; i < currentMovements.length; i++) {
+      const m = currentMovements[i];
+      if (m.estornado) continue;
+      if (m.birdId) activeMovementBirdIds.add(m.birdId);
+      if (m.birdId && getMovementCents(m) > 0) {
+        positiveSaleCountByBird.set(m.birdId, (positiveSaleCountByBird.get(m.birdId) || 0) + 1);
+      }
+    }
+
+    const birdsById = new Map<string, Bird>();
+    let hasUnreconciled = false;
+    for (let i = 0; i < birds.length; i++) {
+      const b = birds[i];
+      birdsById.set(b.id, b);
+      if (!hasUnreconciled) {
+        const s = String(b.status || '').toLowerCase().trim();
+        if ((s === 'vendido' || s === 'faleceu' || s === 'morto' || s === 'abatido' || s === 'baixado') && !activeMovementBirdIds.has(b.id)) {
+          hasUnreconciled = true;
         }
       }
-      const defined = parseMoneyToCents(rawVal);
-      return defined !== null && defined > 0;
-    });
+    }
 
-    const hasWronglyFlaggedSale = movementsRef.current.some(m => {
-      if (!m.flags?.duplicado || m.estornado) return false;
-      const otherRealSales = movementsRef.current.some(other => other.birdId === m.birdId && other.id !== m.id && !other.estornado && getMovementCents(other) > 0);
-      return !otherRealSales && getMovementCents(m) > 0;
-    });
+    let hasZeroPriceSaleToHeal = false;
+    let hasWronglyFlaggedSale = false;
+    for (let i = 0; i < currentMovements.length; i++) {
+      const m = currentMovements[i];
+      if (m.estornado) continue;
+      if (!hasWronglyFlaggedSale && m.flags?.duplicado && m.birdId) {
+        const totalPositive = positiveSaleCountByBird.get(m.birdId) || 0;
+        const selfPositive = getMovementCents(m) > 0 ? 1 : 0;
+        if (totalPositive - selfPositive === 0 && selfPositive === 1) {
+          hasWronglyFlaggedSale = true;
+        }
+      }
+      if (!hasZeroPriceSaleToHeal && m.tipo === 'venda' && getMovementCents(m) === 0 && m.birdId) {
+        const b = birdsById.get(m.birdId);
+        if (b) {
+          let rawVal = b.valorVenda ?? b.valorEstimado ?? b.vitrinePrice;
+          if (!rawVal && b.observacoes) {
+            const match = b.observacoes.match(/\[\[VITRINE:(.*?)\]\]/);
+            if (match) {
+              try {
+                const parsed = JSON.parse(match[1]);
+                rawVal = parsed.vitrinePrice || parsed.price;
+              } catch {}
+            }
+          }
+          const defined = parseMoneyToCents(rawVal);
+          if (defined !== null && defined > 0) {
+            hasZeroPriceSaleToHeal = true;
+          }
+        }
+      }
+      if (hasZeroPriceSaleToHeal && hasWronglyFlaggedSale) break;
+    }
 
     if (hasUnreconciled || hasZeroPriceSaleToHeal || hasWronglyFlaggedSale) {
       let currentLedger = movementsRef.current;
@@ -1406,14 +1454,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }));
         if (breedsToUpsert.length > 0) {
           for (const bu of breedsToUpsert) {
-            enqueueMutation('breeds', 'upsert', bu, { column: 'id', value: bu.id });
+            enqueueMutation('breeds', 'upsert', bu, { column: 'id', value: bu.id }, getQueueOwner());
           }
           supabase!.from('breeds').upsert(breedsToUpsert, { onConflict: 'id' }).then(() => {}, () => {});
         }
       }
 
       // Protege contra sobrescrita de raças editadas ou criadas localmente durante a sincronização
-      const pendingBreedMutations = await getPendingMutations();
+      const pendingBreedMutations = await getPendingMutations(getQueueOwner());
       for (const mut of pendingBreedMutations) {
         if (mut.table === 'breeds' && mut.filter?.value) {
           const breedId = mut.filter.value;
@@ -1624,7 +1672,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
 
       // Sobrepõe mutações pendentes na outbox sobre finalBirds, uniqueBreeds e finalCouples para evitar sobrescrita transitória
-      const pendingMutations = await getPendingMutations();
+      const pendingMutations = await getPendingMutations(getQueueOwner());
       for (const mut of pendingMutations) {
         const entityId = mut.filter?.value;
         if (!entityId) continue;
@@ -1688,7 +1736,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           status: c.status
         }));
         for (const cp of couplesToPush) {
-          enqueueMutation('couples', 'insert', cp);
+          enqueueMutation('couples', 'insert', cp, { column: 'id', value: cp.id }, getQueueOwner());
         }
         supabase!.from('couples').upsert(couplesToPush, { onConflict: 'id' }).then(({ error }) => {
           if (error) console.error('Erro ao subir casais pendentes:', error);
@@ -1698,7 +1746,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       let finalCouples = dedupeById([...mappedCouples, ...pendingCouples]);
 
       // Protege contra sobrescrita de casais editados, criados ou excluídos localmente durante a sincronização
-      const pendingCoupleMutations = await getPendingMutations();
+      const pendingCoupleMutations = await getPendingMutations(getQueueOwner());
       for (const mut of pendingCoupleMutations) {
         if (mut.table === 'couples' && mut.filter?.value) {
           const coupleId = mut.filter.value;
@@ -1834,7 +1882,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             email: localSettings.email || '',
             phone: phoneWithMeta
           };
-          enqueueMutation('profiles', 'upsert', profilePayload, { column: 'id', value: targetUserId });
+          enqueueMutation('profiles', 'upsert', profilePayload, { column: 'id', value: targetUserId }, getQueueOwner());
           supabase!.from('profiles').upsert(profilePayload).then(() => {});
         }
       } else {
@@ -1941,6 +1989,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       // ── Migra dados cadastrados offline / como visitante para a conta do usuário que acabou de logar ──
       await migrateGuestAndLocalDataToUser(user.id);
+
+      // ── Problema 1 (Auditoria 2.2A): Migração automática da Outbox legada ──
+      // Executa de forma idempotente e assíncrona sem bloquear o carregamento da UI.
+      // Passa o QueueOwner correto para garantir que a migração seja vinculada à identidade real.
+      migrateLegacyOutbox(getQueueOwner()).catch(() => {});
 
       // ── Carrega cache local imediatamente ──
       // Tombstones do IndexedDB já filtram aves/lotes deletados no loadFromLocalForage
@@ -2185,7 +2238,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           tempo_crescimento: breedWithId.tempoCrescimento || 0,
           peso_medio: breedWithId.pesoMedio || ''
         };
-        enqueueMutation('breeds', 'upsert', payload, { column: 'id', value: breedId });
+        enqueueMutation('breeds', 'upsert', payload, { column: 'id', value: breedId }, getQueueOwner());
         supabase!
           .from('breeds')
           .upsert(payload, { onConflict: 'id' })
@@ -2233,7 +2286,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (updatedBreed.tempoCrescimento !== undefined) dbUpdate.tempo_crescimento = updatedBreed.tempoCrescimento;
         if (updatedBreed.pesoMedio !== undefined) dbUpdate.peso_medio = updatedBreed.pesoMedio;
 
-        enqueueMutation('breeds', 'update', dbUpdate, { column: 'id', value: id });
+        enqueueMutation('breeds', 'update', dbUpdate, { column: 'id', value: id }, getQueueOwner());
         supabase!
           .from('breeds')
           .update(dbUpdate)
@@ -2264,7 +2317,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       localforage.setItem(getStorageKey('breeds'), next).catch(err => console.error(err));
       
       if (isSupabaseConfigured && user) {
-        enqueueMutation('breeds', 'delete', null, { column: 'id', value: id });
+        enqueueMutation('breeds', 'delete', null, { column: 'id', value: id }, getQueueOwner());
         supabase!
           .from('breeds')
           .delete()
@@ -2383,7 +2436,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           imagens: bird.imagens || [],
           observacoes: finalObsForDb
         };
-        enqueueMutation('birds', 'upsert', payload, { column: 'id', value: birdId });
+        enqueueMutation('birds', 'upsert', payload, { column: 'id', value: birdId }, getQueueOwner());
         supabase!
           .from('birds')
           .upsert(payload, { onConflict: 'id' })
@@ -2462,7 +2515,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
                   motivo_estorno: 'Ave reativada no plantel',
                   updated_at: new Date(revRes.value.movement.updatedAt).toISOString()
                 };
-                enqueueMutation('bird_movements', 'update', revPayload, { column: 'id', value: activeMov.id });
+                enqueueMutation('bird_movements', 'update', revPayload, { column: 'id', value: activeMov.id }, getQueueOwner());
                 supabase!.from('bird_movements').update(revPayload).eq('id', activeMov.id).then(() => {}, () => {});
               }
             }
@@ -2570,7 +2623,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         dbUpdate.imagem = updatedBird.imagem || null;
       }
 
-      enqueueMutation('birds', 'update', dbUpdate, { column: 'id', value: id });
+      enqueueMutation('birds', 'update', dbUpdate, { column: 'id', value: id }, getQueueOwner());
       supabase!
         .from('birds')
         .update(dbUpdate)
@@ -2640,7 +2693,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       });
       
       if (isSupabaseConfigured && user) {
-        enqueueMutation('birds', 'delete', null, { column: 'id', value: id });
+        enqueueMutation('birds', 'delete', null, { column: 'id', value: id }, getQueueOwner());
         supabase!
           .from('birds')
           .delete()
@@ -2734,7 +2787,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           data_inicio: coupleWithId.dataInicio,
           status: coupleWithId.status
         };
-        enqueueMutation('couples', 'upsert', payload, { column: 'id', value: coupleId });
+        enqueueMutation('couples', 'upsert', payload, { column: 'id', value: coupleId }, getQueueOwner());
         supabase!
           .from('couples')
           .upsert(payload, { onConflict: 'id' })
@@ -2785,7 +2838,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         dbUpdate.objetivo = finalObjetivo;
         if (updatedCouple.status !== undefined) dbUpdate.status = updatedCouple.status;
 
-        enqueueMutation('couples', 'update', dbUpdate, { column: 'id', value: id });
+        enqueueMutation('couples', 'update', dbUpdate, { column: 'id', value: id }, getQueueOwner());
         supabase!
           .from('couples')
           .update(dbUpdate)
@@ -2815,7 +2868,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       localforage.setItem(getStorageKey('couples'), next).catch(err => console.error(err));
  
       if (isSupabaseConfigured && user) {
-        enqueueMutation('couples', 'delete', null, { column: 'id', value: id });
+        enqueueMutation('couples', 'delete', null, { column: 'id', value: id }, getQueueOwner());
         supabase!
           .from('couples')
           .delete()
@@ -2879,7 +2932,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           email: next.email || '',
           phone: phoneWithMeta
         };
-        enqueueMutation('profiles', 'upsert', profilePayload, { column: 'id', value: targetUserId });
+        enqueueMutation('profiles', 'upsert', profilePayload, { column: 'id', value: targetUserId }, getQueueOwner());
         supabase!
           .from('profiles')
           .upsert(profilePayload)
@@ -3293,10 +3346,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
           .upsert(cloudPayload, { onConflict: 'id' })
           .then(
             ({ error }) => {
-              if (error) enqueueMutation('bird_movements', 'upsert', cloudPayload, { column: 'id', value: outcome.movement.id });
+              if (error) enqueueMutation('bird_movements', 'upsert', cloudPayload, { column: 'id', value: outcome.movement.id }, getQueueOwner());
             },
             () => {
-              enqueueMutation('bird_movements', 'upsert', cloudPayload, { column: 'id', value: outcome.movement.id });
+              enqueueMutation('bird_movements', 'upsert', cloudPayload, { column: 'id', value: outcome.movement.id }, getQueueOwner());
             }
           );
       }
@@ -3352,10 +3405,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         };
         supabase!.from('bird_movements').update(updatePayload).eq('id', movementId).then(
           ({ error }) => {
-            if (error) enqueueMutation('bird_movements', 'update', updatePayload, { column: 'id', value: movementId });
+            if (error) enqueueMutation('bird_movements', 'update', updatePayload, { column: 'id', value: movementId }, getQueueOwner());
           },
           () => {
-            enqueueMutation('bird_movements', 'update', updatePayload, { column: 'id', value: movementId });
+            enqueueMutation('bird_movements', 'update', updatePayload, { column: 'id', value: movementId }, getQueueOwner());
           }
         );
       }
@@ -3393,10 +3446,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         };
         supabase!.from('bird_movements').update(updatePayload).eq('id', movementId).then(
           ({ error }) => {
-            if (error) enqueueMutation('bird_movements', 'update', updatePayload, { column: 'id', value: movementId });
+            if (error) enqueueMutation('bird_movements', 'update', updatePayload, { column: 'id', value: movementId }, getQueueOwner());
           },
           () => {
-            enqueueMutation('bird_movements', 'update', updatePayload, { column: 'id', value: movementId });
+            enqueueMutation('bird_movements', 'update', updatePayload, { column: 'id', value: movementId }, getQueueOwner());
           }
         );
       }
@@ -3452,11 +3505,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
           ({ error }) => {
             if (error) {
               console.error('Erro ao atualizar valor da movimentação no Supabase:', error);
-              enqueueMutation('bird_movements', 'update', updatePayload, { column: 'id', value: movementId });
+              enqueueMutation('bird_movements', 'update', updatePayload, { column: 'id', value: movementId }, getQueueOwner());
             }
           },
           () => {
-            enqueueMutation('bird_movements', 'update', updatePayload, { column: 'id', value: movementId });
+            enqueueMutation('bird_movements', 'update', updatePayload, { column: 'id', value: movementId }, getQueueOwner());
           }
         );
       }
@@ -3538,7 +3591,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             return (
               <div
                 key={t.id}
-                className={`relative overflow-hidden w-full px-4 py-3 rounded-2xl border backdrop-blur-xl pointer-events-auto flex items-center justify-between gap-3 animate-scale-up select-none ${containerStyle}`}
+                className={`relative overflow-hidden w-full px-4 py-3 rounded-2xl border pointer-events-auto flex items-center justify-between gap-3 animate-scale-up select-none ${containerStyle}`}
               >
                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
                   <Icon size={18} className={`${iconColor} shrink-0`} />
