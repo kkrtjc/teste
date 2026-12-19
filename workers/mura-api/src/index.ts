@@ -571,6 +571,27 @@ export default {
       const url = new URL(request.url);
       const clientIp = getClientIp(request);
 
+      if (request.method === 'GET' && url.pathname === '/api/checkout/check-cpf') {
+        const rl = checkRateLimit(`check-cpf:${clientIp}`, 30, 60_000);
+        if (!rl.allowed) {
+          return jsonResponse({ error: 'Rate limit exceeded' }, 429, corsHeaders, { 'Retry-After': String(rl.retryAfterSec) });
+        }
+        const rawCpf = (url.searchParams.get('cpf') || '').replace(/\D/g, '');
+        if (!/^\d{11}$/.test(rawCpf)) {
+          return jsonResponse({ error: 'Invalid CPF' }, 400, corsHeaders);
+        }
+        const checkRes = await supabaseServiceFetch(
+          env,
+          `allowed_cpfs?cpf=eq.${encodeURIComponent(rawCpf)}&select=id&limit=1`,
+          { method: 'GET' }
+        );
+        if (!checkRes.ok) {
+          return jsonResponse({ exists: false }, 200, corsHeaders);
+        }
+        const rows: any[] = await checkRes.json().catch(() => []);
+        return jsonResponse({ exists: Array.isArray(rows) && rows.length > 0 }, 200, corsHeaders);
+      }
+
       if (request.method === 'POST' && url.pathname === '/api/checkout/pix') {
         const rl = checkRateLimit(`checkout:${clientIp}`, 30, 60_000);
         if (!rl.allowed) {
