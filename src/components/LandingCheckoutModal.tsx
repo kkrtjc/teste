@@ -131,6 +131,11 @@ export function LandingCheckoutModal({
   } | null>(null);
   const [copied, setCopied] = useState(false);
   const [syncingStatusMsg, setSyncingStatusMsg] = useState('');
+  const [cpfConflict, setCpfConflict] = useState(false);
+  const [showRecoveryBox, setShowRecoveryBox] = useState(false);
+  const [recoveryEmail, setRecoveryEmail] = useState('');
+  const [recoveryStatus, setRecoveryStatus] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
+  const [recoveryMsg, setRecoveryMsg] = useState('');
 
   const pollingRef = useRef<any>(null);
 
@@ -441,15 +446,68 @@ export function LandingCheckoutModal({
     return true;
   };
 
+  const checkCpfExistsBeforeCheckout = async (cleanCpf: string): Promise<boolean> => {
+    try {
+      const res = await fetch(`${WORKER_URL}/api/checkout/check-cpf?cpf=${encodeURIComponent(cleanCpf)}`);
+      if (!res.ok) return false;
+      const data = await res.json();
+      return Boolean(data?.exists);
+    } catch {
+      return false;
+    }
+  };
+
+  const handleSendPasswordRecovery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanRecEmail = recoveryEmail.trim().toLowerCase();
+    if (!cleanRecEmail || !cleanRecEmail.includes('@')) {
+      setRecoveryStatus('error');
+      setRecoveryMsg('Informe um e-mail válido.');
+      return;
+    }
+    setRecoveryStatus('sending');
+    setRecoveryMsg('');
+    try {
+      if (!isSupabaseConfigured || !supabase) {
+        setRecoveryStatus('error');
+        setRecoveryMsg('Recuperação indisponível no modo offline.');
+        return;
+      }
+      const { error: recErr } = await supabase.auth.resetPasswordForEmail(cleanRecEmail, {
+        redirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
+      });
+      if (recErr) {
+        setRecoveryStatus('error');
+        setRecoveryMsg(recErr.message || 'Erro ao enviar e-mail de recuperação.');
+      } else {
+        setRecoveryStatus('sent');
+        setRecoveryMsg('Enviamos um link de recuperação de senha para o seu e-mail!');
+      }
+    } catch {
+      setRecoveryStatus('error');
+      setRecoveryMsg('Erro de conexão ao enviar e-mail de recuperação.');
+    }
+  };
+
   const handleGerarPix = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!validateCustomer()) return;
 
     setError('');
+    setCpfConflict(false);
     setLoading(true);
 
     const cleanCpf = cpf.replace(/\D/g, '');
     const cleanEmail = email.trim().toLowerCase();
+
+    const cpfAlreadyExists = await checkCpfExistsBeforeCheckout(cleanCpf);
+    if (cpfAlreadyExists) {
+      setCpfConflict(true);
+      setRecoveryEmail(cleanEmail);
+      setError('Este CPF já possui uma conta vinculada. Faça login para renovar sua assinatura.');
+      setLoading(false);
+      return;
+    }
     // Chave única dinâmica por tentativa e por valor exato: impede cache de 30min no gateway caso mude de plano
     const idempotencyKey = `pix-${cleanCpf}-${planInfo.price.toFixed(2)}-${Date.now()}`;
 
@@ -915,10 +973,59 @@ export function LandingCheckoutModal({
 
               {/* MENSAGEM DE ERRO */}
               {error && (
-                <div className="p-3 rounded-xl text-xs font-bold flex items-center gap-2 bg-red-500/15 border border-red-500/30 text-red-400">
-                  <AlertCircle size={15} className="shrink-0" />
-                  <span>{error}</span>
+                <div className="p-3 rounded-xl text-xs font-bold flex flex-col gap-2 bg-red-500/15 border border-red-500/30 text-red-400">
+                  <div className="flex items-center gap-2">
+                    <AlertCircle size={15} className="shrink-0" />
+                    <span>{error}</span>
+                  </div>
+                  {cpfConflict && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowRecoveryBox(prev => !prev);
+                        setRecoveryStatus('idle');
+                        setRecoveryMsg('');
+                      }}
+                      className="text-left text-[11px] underline text-amber-400 hover:text-amber-300 font-bold cursor-pointer"
+                    >
+                      ou clique aqui para recuperar sua senha.
+                    </button>
+                  )}
                 </div>
+              )}
+
+              {cpfConflict && showRecoveryBox && (
+                <form
+                  onSubmit={handleSendPasswordRecovery}
+                  className="p-3 rounded-xl bg-white/[0.04] border border-amber-500/30 space-y-2"
+                >
+                  <p className="text-[11px] font-bold text-amber-400">Recuperar senha da sua conta</p>
+                  <p className="text-[10px] text-white/60">
+                    Informe o e-mail cadastrado para enviarmos as instruções de redefinição de senha.
+                  </p>
+                  <div className="flex gap-2">
+                    <input
+                      type="email"
+                      required
+                      placeholder="seu@email.com"
+                      value={recoveryEmail}
+                      onChange={e => setRecoveryEmail(e.target.value)}
+                      className="flex-1 bg-black/60 border border-white/15 rounded-lg px-2.5 py-2 text-xs text-white outline-none focus:border-amber-500"
+                    />
+                    <button
+                      type="submit"
+                      disabled={recoveryStatus === 'sending'}
+                      className="px-3 py-2 rounded-lg text-[11px] font-black uppercase bg-amber-500 hover:bg-amber-400 text-black disabled:opacity-50 cursor-pointer"
+                    >
+                      {recoveryStatus === 'sending' ? 'Enviando...' : 'Enviar'}
+                    </button>
+                  </div>
+                  {recoveryMsg && (
+                    <p className={`text-[10px] font-bold ${recoveryStatus === 'sent' ? 'text-emerald-400' : 'text-red-400'}`}>
+                      {recoveryMsg}
+                    </p>
+                  )}
+                </form>
               )}
               {/* Formulário Principal */}
               <form onSubmit={paymentMethod === 'pix' ? handleGerarPix : handlePagarCartao} className="space-y-3">
