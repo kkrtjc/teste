@@ -154,7 +154,7 @@ export function Settings() {
     notificationSettings, updateNotificationSettings,
     toggleMasterNotifications, dailyFeedStatus, confirmDailyFeed, unconfirmDailyFeed
   } = useAppSlice('farmSettings', 'updateFarmSettings', 'breeds', 'birds', 'couples', 'movements', 'importBackup', 'showToast', 'recoverAllBirds', 'notificationSettings', 'updateNotificationSettings', 'toggleMasterNotifications', 'dailyFeedStatus', 'confirmDailyFeed', 'unconfirmDailyFeed');
-  const { signOut, isLocalMode, cpf, user, trialInfo, isAdmin, activateSubscription } = useAuth();
+  const { signOut, isLocalMode, cpf, user, trialInfo, isAdmin, refreshSubscriptionStatus } = useAuth();
 
   const [name, setName] = useState(farmSettings.name);
   const [email, setEmail] = useState(farmSettings.email || user?.email || '');
@@ -488,7 +488,7 @@ export function Settings() {
                 <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-400 text-black">Acesso Vitalício</span>
               </div>
               <p className="text-xs text-theme-text-muted leading-relaxed max-w-xl">
-                Sua conta <strong className="text-white font-mono">{isAdmin ? 'galosmurabrasill@gmail.com' : (user?.email || 'galosmurabrasill@gmail.com')}</strong> está ativada como Administrador Principal (CPF: 144.777.516-30). Você tem acesso ilimitado para cadastrar novos criadores, autorizar CPFs e gerenciar assinaturas.
+                Sua conta <strong className="text-white font-mono">{user?.email || 'Administrador'}</strong> está ativada como Administrador Principal{cpf ? ` (CPF: ${cpf.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4')})` : ''}. Você tem acesso ilimitado para gerenciar criadores e assinaturas.
               </p>
             </div>
             <button
@@ -1119,8 +1119,12 @@ export function Settings() {
           <span className="font-bold text-white block">Sessão Conectada:</span>
           {isAdmin ? (
             <div>
-              <p className="font-semibold text-amber-400">galosmurabrasill@gmail.com (Administrador Principal)</p>
-              <p className="text-[11px] text-theme-text-muted">CPF: 144.777.516-30</p>
+              <p className="font-semibold text-amber-400">{user?.email || 'Administrador Principal'}</p>
+              {cpf && (
+                <p className="text-[11px] text-theme-text-muted">
+                  CPF: {cpf.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4')}
+                </p>
+              )}
             </div>
           ) : (
             user?.email || (cpf ? `CPF: ${cpf.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, "$1.$2.$3-$4")}` : 'Usuário Ativo')
@@ -1148,9 +1152,9 @@ export function Settings() {
             email: email || farmSettings.email || user?.email,
             whatsapp: phone || farmSettings.phone,
           }}
-          onRenewSuccess={async (renewedPlan) => {
-            await activateSubscription(renewedPlan);
-            showToast('Assinatura renovada com sucesso! Seu criatório está ativo.', 'success');
+          onRenewSuccess={async () => {
+            await refreshSubscriptionStatus();
+            showToast('Pagamento confirmado! Sincronizando sua liberação...', 'success');
           }}
         />
       ) : (
@@ -1165,9 +1169,9 @@ export function Settings() {
             email: email || farmSettings.email || user?.email,
             whatsapp: phone || farmSettings.phone,
           }}
-          onSuccess={async (activatedPlan) => {
-            await activateSubscription(activatedPlan || 'pro_monthly');
-            showToast('Assinatura ativada com sucesso! Seu criatório está liberado.', 'success');
+          onSuccess={async () => {
+            await refreshSubscriptionStatus();
+            showToast('Pagamento confirmado! Sincronizando sua liberação...', 'success');
           }}
         />
       )}

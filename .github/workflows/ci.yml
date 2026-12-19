@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master, staging, develop]
+  pull_request:
+    branches: [main, master, staging, develop]
+
+jobs:
+  quality-and-security:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+        continue-on-error: true
+
+      - name: Run unit and contract tests
+        run: npm run test
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Static security check (no hardcoded secrets or removed bypasses)
+        run: |
+          if grep -rnE "triggerWebhookPayment|14477751630|galosmurabrasill@gmail\.com|99bc6faa-12c7-42f7-852b-d359918ddbc7" src/; then
+            echo "ERROR: Forbidden hardcoded secret or bypass pattern found in src/"
+            exit 1
+          fi
+          echo "Static security check passed."

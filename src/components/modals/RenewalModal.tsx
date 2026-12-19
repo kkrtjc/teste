@@ -12,7 +12,7 @@ import visaLogo from '../../assets/payments/visa.png';
 import mastercardLogo from '../../assets/payments/mastercard.png';
 import mercadoPagoLogo from '../../assets/payments/mercado-pago.png';
 
-const WORKER_URL = 'https://mura-api.joaopaulojaguar.workers.dev';
+const WORKER_URL = (import.meta.env.VITE_WORKER_URL || 'https://mura-api.joaopaulojaguar.workers.dev').replace(/\/+$/, '');
 const MP_PUBLIC_KEY = 'APP_USR-2502a3c7-5f59-45b0-8365-1cfcad7b0fa5';
 
 // Validação de CPF
@@ -169,6 +169,7 @@ export function RenewalModal({
             email: cleanEmail,
             cpf: cleanCpf,
             phone: cleanPhone,
+            ...((currentUser as any)?.id ? { user_id: (currentUser as any).id } : {}),
           },
           site: 'mura_app',
           idempotencyKey,
@@ -306,6 +307,7 @@ export function RenewalModal({
           email: cleanEmail,
           cpf: cleanAccountCpf,
           phone: (currentUser?.whatsapp || '').replace(/\D/g, ''),
+          ...((currentUser as any)?.id ? { user_id: (currentUser as any).id } : {}),
         },
         site: 'mura_app',
       } : {
@@ -322,6 +324,7 @@ export function RenewalModal({
           email: cleanEmail,
           cpf: cleanAccountCpf,
           phone: (currentUser?.whatsapp || '').replace(/\D/g, ''),
+          ...((currentUser as any)?.id ? { user_id: (currentUser as any).id } : {}),
         },
         site: 'mura_app',
       };

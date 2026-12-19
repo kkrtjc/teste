@@ -719,8 +719,8 @@ describe('ETAPA 2.2A — Fechamento Complementar: Ressalvas Auditoria', () => {
     expect(result.processed).toBe(1);
   });
 
-  it('P3-b. Operação do ADMIN_CANONICAL_ID não pode ser processada com sessão de outro UID', async () => {
-    const adminCanonical = '99bc6faa-12c7-42f7-852b-d359918ddbc7';
+  it('P3-b. Operação de admin canônico não pode ser processada com sessão de outro UID', async () => {
+    const adminCanonical = '00000000-0000-4000-8000-00000000a001';
     const adminOwner: QueueOwner = { kind: 'authenticated', authUid: adminCanonical };
     const normalOwner: QueueOwner = { kind: 'authenticated', authUid: 'normal-user-xyz' };
 

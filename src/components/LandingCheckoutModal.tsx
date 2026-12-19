@@ -6,7 +6,8 @@ import {
 import { useModalScrollLock } from '../hooks/useModalScrollLock';
 import { supabase, isSupabaseConfigured } from '../lib/supabaseClient';
 import localforage from 'localforage';
-import type { SubscriptionPlan } from '../lib/AuthContext';
+import { hashLocalPassword, type SubscriptionPlan } from '../lib/AuthContext';
+import { buildSafeEmailOrCpfFilter } from '../lib/postgrestFilter';
 import heroBg from '../assets/hero_bg.jpg';
 import roosterImg from '../assets/rooster_sticker.png';
 import muraLogo from '../assets/mura_logo.jpg';
@@ -15,7 +16,7 @@ import visaLogo from '../assets/payments/visa.png';
 import mastercardLogo from '../assets/payments/mastercard.png';
 import mercadoPagoLogo from '../assets/payments/mercado-pago.png';
 
-const WORKER_URL = 'https://mura-api.joaopaulojaguar.workers.dev';
+const WORKER_URL = (import.meta.env.VITE_WORKER_URL || 'https://mura-api.joaopaulojaguar.workers.dev').replace(/\/+$/, '');
 const MP_PUBLIC_KEY = 'APP_USR-2502a3c7-5f59-45b0-8365-1cfcad7b0fa5';
 
 // Validação de CPF real (dígitos verificadores)
@@ -129,6 +130,7 @@ export function LandingCheckoutModal({
     priceFormatted: string;
   } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [syncingStatusMsg, setSyncingStatusMsg] = useState('');
 
   const pollingRef = useRef<any>(null);
 
@@ -205,11 +207,11 @@ export function LandingCheckoutModal({
       periodLabel: '/mês',
       days: 30,
       tag: '[COMUM]',
-      description: 'Ideal para quem foca no controle individual de aves, genealogia e vendas.',
+      description: 'Cadastro completo de aves com anilha, genealogia, ficha compartilhável e vitrine.',
       benefits: [
-        'Cadastro ilimitado de aves, linhagens e baias',
-        'Ficha genealógica completa com fotos em alta definição',
-        'Vitrine Digital exclusiva para vendas no WhatsApp',
+        'Cadastro ilimitado de aves com anilha, linhagens e baias',
+        'Genealogia e ficha completa da ave compartilhável',
+        'Vitrine Digital de exposição para compartilhar no WhatsApp',
         'Sincronização em tempo real entre celular e computador'
       ]
     },
@@ -226,11 +228,11 @@ export function LandingCheckoutModal({
       tag: '[COMPLETO]',
       highlightBadge: 'MAIS ESCOLHIDO',
       isPopular: true,
-      description: 'Gestão 360° do plantel: Aves individuais + Vitrine e Vendas.',
+      description: 'Gestão completa do plantel: Aves + Vitrine + Gestão Financeira de Vendas.',
       benefits: [
-        'Tudo do Plano Comum (Aves, Fotos e Vitrine)',
-        'Controle financeiro de vendas e faturamento',
-        'Gestão de Chocadeira, Casais e Taxa de Eclosão',
+        'Tudo do Plano Comum (Aves, Genealogia e Vitrine)',
+        'Gestão financeira completa de vendas das aves',
+        'Controle de faturamento, recebimentos e recibos em PDF',
         'Alertas automáticos de vacinação e manejo de plantel'
       ]
     },
@@ -250,7 +252,7 @@ export function LandingCheckoutModal({
       description: '365 dias de acesso irrestrito com máxima economia e suporte VIP.',
       benefits: [
         'Acesso 100% irrestrito a todos os recursos por 1 ano',
-        'Aves, Vitrine + Lotes inteiros e Gestão de Ovos inclusos',
+        'Aves, Vitrine + Gestão Financeira de Vendas inclusa',
         'Equivale a apenas R$ 47,32/mês (Até 12x no cartão)',
         'Suporte prioritário VIP direto com o desenvolvedor'
       ]
@@ -294,32 +296,14 @@ export function LandingCheckoutModal({
     setTouched(prev => ({ ...prev, [field]: true }));
   };
 
-  // Helper de ativação da conta após aprovação no MP
+  // Helper pós-aprovação no Mercado Pago:
+  // O cliente NUNCA grava em allowed_cpfs nem envia senha para tabelas públicas.
+  // A liberação é feita exclusivamente pelo backend (Webhook Mercado Pago -> service_role).
   const handleLiberarConta = async (cleanCpf: string, cleanEmail: string, userSenha: string) => {
     try {
-      const expiresAt = new Date(Date.now() + planInfo.days * 86400000).toISOString();
-      const taggedNome = `${nome.trim()} ${planInfo.tag}`.trim();
+      setSyncingStatusMsg('Pagamento confirmado! Sincronizando sua liberação...');
 
       if (isSupabaseConfigured) {
-        const payload: any = {
-          cpf: cleanCpf,
-          nome: taggedNome,
-          email: cleanEmail,
-          whatsapp: whatsapp.replace(/\D/g, '') || null,
-          expires_at: expiresAt
-        };
-        if (userSenha && userSenha.length >= 6) {
-          payload.senha = userSenha;
-        }
-
-        const { error: upsertErr } = await supabase!
-          .from('allowed_cpfs')
-          .upsert(payload, { onConflict: 'email' });
-
-        if (upsertErr) {
-          console.warn('Erro ao atualizar allowed_cpfs:', upsertErr);
-        }
-
         if (!currentUser && userSenha && userSenha.length >= 6) {
           await supabase!.auth.signUp({
             email: cleanEmail,
@@ -333,11 +317,37 @@ export function LandingCheckoutModal({
             }
           }).catch(() => {});
         }
+
+        // Retentativa de leitura (SELECT) aguardando o processamento assíncrono do webhook no servidor
+        const { orFilter, safeEmail, safeCpf } = buildSafeEmailOrCpfFilter(cleanEmail, cleanCpf);
+        if (orFilter || safeEmail || safeCpf) {
+          for (let attempt = 0; attempt < 5; attempt++) {
+            let statusQuery = supabase!
+              .from('allowed_cpfs')
+              .select('expires_at');
+            if (orFilter) {
+              statusQuery = statusQuery.or(orFilter);
+            } else if (safeEmail) {
+              statusQuery = statusQuery.ilike('email', safeEmail);
+            } else if (safeCpf) {
+              statusQuery = statusQuery.eq('cpf', safeCpf);
+            }
+            const { data } = await statusQuery.maybeSingle();
+
+            const expMs = data?.expires_at ? new Date(data.expires_at).getTime() : 0;
+            if (expMs > Date.now()) {
+              break;
+            }
+            await new Promise(resolve => setTimeout(resolve, 1500));
+          }
+        }
       } else {
+        const expiresAt = new Date(Date.now() + planInfo.days * 86400000).toISOString();
+        const taggedNome = `${nome.trim()} ${planInfo.tag}`.trim();
         const localList = (await localforage.getItem<any[]>('@mura-manager:local-allowed-cpfs')) || [];
         const idx = localList.findIndex(item => item.email === cleanEmail || item.cpf === cleanCpf);
         const existingEntry = idx >= 0 ? localList[idx] : {};
-        const entry = {
+        const entry: any = {
           ...existingEntry,
           cpf: cleanCpf,
           nome: taggedNome,
@@ -345,8 +355,9 @@ export function LandingCheckoutModal({
           whatsapp: whatsapp.replace(/\D/g, ''),
           expires_at: expiresAt
         };
+        delete entry.senha;
         if (userSenha && userSenha.length >= 6) {
-          entry.senha = userSenha;
+          entry.passwordHash = await hashLocalPassword(userSenha, cleanCpf || cleanEmail);
         }
         if (idx >= 0) localList[idx] = entry;
         else localList.push(entry);
@@ -356,23 +367,22 @@ export function LandingCheckoutModal({
       try {
         localStorage.setItem('@mura-manager:user-cpf', cleanCpf);
         localStorage.setItem('@mura-manager:user-plan', selectedPlan);
-        await localforage.setItem(`@mura-manager:user-plan:${cleanEmail}`, selectedPlan);
-        await localforage.setItem(`@mura-manager:user-is-paid:${cleanEmail}`, 'true');
-        await localforage.setItem(`@mura-manager:locked-trial-expires:${cleanEmail}`, expiresAt);
       } catch {}
 
       setStep('success');
 
       setTimeout(async () => {
         if (onSuccess) {
-          onSuccess(selectedPlan);
+          await onSuccess(selectedPlan);
         } else if (signIn && userSenha) {
           await signIn(cleanEmail, userSenha);
         }
         onClose();
       }, 1800);
     } catch (e) {
-      console.error('Erro ao liberar conta pós-pagamento:', e);
+      console.error('Erro ao sincronizar conta pós-pagamento:', e);
+    } finally {
+      setSyncingStatusMsg('');
     }
   };
 
@@ -1771,7 +1781,11 @@ export function LandingCheckoutModal({
               </div>
               <h4 className="text-xl font-black text-white">Pagamento Confirmado!</h4>
               <p className="text-xs text-white/75 max-w-sm mx-auto leading-relaxed">
-                Sua conta com o plano <strong className="text-amber-400">{planInfo.title}</strong> foi ativada com sucesso. Entrando na plataforma...
+                {syncingStatusMsg || (
+                  <>
+                    Sua conta com o plano <strong className="text-amber-400">{planInfo.title}</strong> foi ativada com sucesso. Entrando na plataforma...
+                  </>
+                )}
               </p>
               <div className="pt-2 flex justify-center">
                 <Loader2 size={24} className="animate-spin text-amber-400" />

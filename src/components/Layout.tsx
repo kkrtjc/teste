@@ -337,7 +337,7 @@ export function Layout({ showUpgradeModal = false, onUpgradeModalClose, isTrialP
   const navigate = useNavigate();
   const location = useLocation();
   const { triggerLight } = useHaptics();
-  const { isLocalMode, isAdmin, trialInfo, cpf, hasModuleAccess, user, activateSubscription, isExpired } = useAuth();
+  const { isLocalMode, isAdmin, trialInfo, cpf, hasModuleAccess, user, refreshSubscriptionStatus, isExpired } = useAuth();
   const [, startTransition] = useTransition();
 
   // ── Onboarding Tour: navega para a aba indicada pelo tour sem remontar ──
@@ -484,7 +484,7 @@ export function Layout({ showUpgradeModal = false, onUpgradeModalClose, isTrialP
       setModalError('O CPF deve ter exatamente 11 dígitos.');
       return;
     }
-    if (cleanCpf === ADMIN_CPF) {
+    if (ADMIN_CPF && cleanCpf === ADMIN_CPF) {
       setModalError('O CPF do administrador já possui acesso total.');
       return;
     }
@@ -505,7 +505,6 @@ export function Layout({ showUpgradeModal = false, onUpgradeModalClose, isTrialP
         nome: clientData.nome.trim() || undefined,
         whatsapp: clientData.whatsapp.replace(/\D/g, '') || undefined,
         expires_at: clientData.expires_at ? new Date(clientData.expires_at).toISOString() : undefined,
-        senha: clientData.password?.trim() || undefined,
         email: `${cleanCpf}@mura.com`
       };
 
@@ -514,21 +513,7 @@ export function Layout({ showUpgradeModal = false, onUpgradeModalClose, isTrialP
         await localforage.setItem('@mura-manager:local-allowed-cpfs', updatedList);
         setAllowedCpfs(updatedList);
       } else {
-        const { error } = await supabase!
-          .from('allowed_cpfs')
-          .insert([clientPayload]);
-          
-        if (error) {
-          if (error.code === '23505') {
-            throw new Error('Este CPF já está cadastrado.');
-          }
-          throw error;
-        }
-
-        const clientPass = clientData.password?.trim() || `mura-${cleanCpf}-secure`;
-        await supabase!.auth.signUp({ email: clientPayload.email, password: clientPass }).catch(() => {});
-
-        setAllowedCpfs([clientPayload, ...allowedCpfs]);
+        setModalError('Escrita direta em allowed_cpfs pelo frontend foi desativada por segurança. Utilize o endpoint administrativo autenticado no servidor.');
       }
     } catch (err: any) {
       console.error(err);
@@ -555,13 +540,7 @@ export function Layout({ showUpgradeModal = false, onUpgradeModalClose, isTrialP
         await localforage.setItem('@mura-manager:local-allowed-cpfs', updatedList);
         setAllowedCpfs(updatedList);
       } else {
-        const { error } = await supabase!
-          .from('allowed_cpfs')
-          .delete()
-          .eq('cpf', cpfToRemove);
-          
-        if (error) throw error;
-        setAllowedCpfs(allowedCpfs.filter(c => c.cpf !== cpfToRemove));
+        setModalError('Revogação direta em allowed_cpfs pelo frontend foi desativada por segurança. Utilize o endpoint administrativo autenticado no servidor.');
       }
     } catch (err: any) {
       console.error(err);
@@ -1191,9 +1170,9 @@ export function Layout({ showUpgradeModal = false, onUpgradeModalClose, isTrialP
           email: user?.email,
           whatsapp: farmSettings.phone,
         }}
-        onSuccess={async (activatedPlan) => {
-          await activateSubscription(activatedPlan || effectiveUpgradePlan || 'pro_monthly');
-          showToast('Assinatura ativada com sucesso! Seu criatório está liberado.', 'success');
+        onSuccess={async () => {
+          await refreshSubscriptionStatus();
+          showToast('Pagamento confirmado! Sincronizando sua liberação...', 'success');
         }}
       />
 
@@ -1209,9 +1188,9 @@ export function Layout({ showUpgradeModal = false, onUpgradeModalClose, isTrialP
           email: user?.email,
           whatsapp: farmSettings.phone,
         }}
-        onRenewSuccess={async (renewedPlan) => {
-          await activateSubscription(renewedPlan);
-          showToast('Assinatura renovada com sucesso! Seu criatório está ativo.', 'success');
+        onRenewSuccess={async () => {
+          await refreshSubscriptionStatus();
+          showToast('Pagamento confirmado! Sincronizando sua liberação...', 'success');
         }}
       />
 

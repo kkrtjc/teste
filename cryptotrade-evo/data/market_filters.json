@@ -1,0 +1,122 @@
+{
+  "BTC/USDT": {
+    "limits": {
+      "leverage": {
+        "min": null,
+        "max": null
+      },
+      "amount": {
+        "min": 1e-05,
+        "max": 9000.0
+      },
+      "price": {
+        "min": 0.01,
+        "max": 1000000.0
+      },
+      "cost": {
+        "min": 5.0,
+        "max": 9000000.0
+      },
+      "market": {
+        "min": 0.0,
+        "max": 145.94120295
+      }
+    },
+    "precision": {
+      "amount": 1e-05,
+      "price": 0.01,
+      "base": 1e-08,
+      "quote": 1e-08
+    }
+  },
+  "ETH/USDT": {
+    "limits": {
+      "leverage": {
+        "min": null,
+        "max": null
+      },
+      "amount": {
+        "min": 0.0001,
+        "max": 9000.0
+      },
+      "price": {
+        "min": 0.01,
+        "max": 1000000.0
+      },
+      "cost": {
+        "min": 5.0,
+        "max": 9000000.0
+      },
+      "market": {
+        "min": 0.0,
+        "max": 3444.93862583
+      }
+    },
+    "precision": {
+      "amount": 0.0001,
+      "price": 0.01,
+      "base": 1e-08,
+      "quote": 1e-08
+    }
+  },
+  "BNB/USDT": {
+    "limits": {
+      "leverage": {
+        "min": null,
+        "max": null
+      },
+      "amount": {
+        "min": 0.001,
+        "max": 900000.0
+      },
+      "price": {
+        "min": 0.01,
+        "max": 100000.0
+      },
+      "cost": {
+        "min": 5.0,
+        "max": 9000000.0
+      },
+      "market": {
+        "min": 0.0,
+        "max": 6008.11475
+      }
+    },
+    "precision": {
+      "amount": 0.001,
+      "price": 0.01,
+      "base": 1e-08,
+      "quote": 1e-08
+    }
+  },
+  "SOL/USDT": {
+    "limits": {
+      "leverage": {
+        "min": null,
+        "max": null
+      },
+      "amount": {
+        "min": 0.001,
+        "max": 90000.0
+      },
+      "price": {
+        "min": 0.01,
+        "max": 10000.0
+      },
+      "cost": {
+        "min": 5.0,
+        "max": 9000000.0
+      },
+      "market": {
+        "min": 0.0,
+        "max": 31348.4723
+      }
+    },
+    "precision": {
+      "amount": 0.001,
+      "price": 0.01,
+      "base": 1e-08,
+      "quote": 1e-08
+    }
+  }
+}

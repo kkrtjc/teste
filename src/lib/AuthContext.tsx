@@ -4,46 +4,98 @@ import type { User, Session } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import localforage from 'localforage';
 import { haltAndInvalidateSync } from './syncQueue';
+import { buildSafeEmailOrCpfFilter } from './postgrestFilter';
 
-// ── Admin identity loaded from environment variables (never hardcoded in source) ──
-export const ADMIN_CPF = import.meta.env.VITE_ADMIN_CPF || '14477751630';
-export const ADMIN_EMAIL = import.meta.env.VITE_ADMIN_EMAIL || 'galosmurabrasill@gmail.com';
-export const ADMIN_CANONICAL_ID = import.meta.env.VITE_ADMIN_CANONICAL_ID || '99bc6faa-12c7-42f7-852b-d359918ddbc7';
-export const ADMIN_AUTH_EMAIL = import.meta.env.VITE_ADMIN_AUTH_EMAIL || `${ADMIN_CPF}@mura.com`;
+function clearSensitiveAuthCaches(options?: { clearScopedFarmSettings?: boolean }) {
+  try {
+    localStorage.removeItem('@mura-manager:cached-user');
+    localStorage.removeItem('@mura-manager:cached-session');
+    localStorage.removeItem('@mura-manager:user-cpf');
+    localStorage.removeItem('@mura-manager:user-plan');
+    localStorage.removeItem('@mura-manager:cached-farm-settings');
+    if (options?.clearScopedFarmSettings !== false) {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('@mura-manager:cached-farm-settings:')) {
+          keysToRemove.push(k);
+        }
+      }
+      for (const k of keysToRemove) {
+        localStorage.removeItem(k);
+      }
+    }
+    sessionStorage.clear();
+  } catch {}
+}
+
+// ── Admin identity loaded exclusively from environment variables (never hardcoded) ──
+export const ADMIN_CPF = import.meta.env.VITE_ADMIN_CPF || '';
+export const ADMIN_EMAIL = import.meta.env.VITE_ADMIN_EMAIL || '';
+export const ADMIN_CANONICAL_ID = import.meta.env.VITE_ADMIN_CANONICAL_ID || '';
+export const ADMIN_AUTH_EMAIL = import.meta.env.VITE_ADMIN_AUTH_EMAIL || (ADMIN_CPF ? `${ADMIN_CPF}@mura.com` : '');
 export const ADMIN_EMAILS = [
   ADMIN_EMAIL,
   ADMIN_AUTH_EMAIL,
-  `${ADMIN_CPF}@worker`,
-  `${ADMIN_CPF}@worker.com`,
-  `${ADMIN_CPF}@workers.dev`,
-  `${ADMIN_CPF}@worker.app`
-];
+  ADMIN_CPF ? `${ADMIN_CPF}@worker` : '',
+  ADMIN_CPF ? `${ADMIN_CPF}@worker.com` : '',
+  ADMIN_CPF ? `${ADMIN_CPF}@workers.dev` : '',
+  ADMIN_CPF ? `${ADMIN_CPF}@worker.app` : '',
+].filter(Boolean);
 
-export function isUserAdmin(emailOrCpf?: string | null): boolean {
-  if (!emailOrCpf) return false;
-  const clean = emailOrCpf.trim().toLowerCase();
-  if (
-    clean === ADMIN_CANONICAL_ID.toLowerCase() ||
-    clean === 'admin' ||
-    clean === `admin-${ADMIN_CPF}`
-  ) return true;
+/**
+ * Hash criptográfico SHA-256 com salt para validação estritamente local (modo offline sem Supabase).
+ * Nunca armazena ou compara senhas em texto plano.
+ */
+export async function hashLocalPassword(password: string, salt: string): Promise<string> {
+  const input = `mura-local-v1:${salt.trim().toLowerCase()}:${password}`;
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const data = new TextEncoder().encode(input);
+    const digest = await crypto.subtle.digest('SHA-256', data);
+    return Array.from(new Uint8Array(digest))
+      .map(b => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  // Fallback determinístico para ambientes sem SubtleCrypto (ex.: testes)
+  let h1 = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h1 = Math.imul(h1 ^ input.charCodeAt(i), 0x01000193);
+  }
+  return `fnv-${(h1 >>> 0).toString(16)}`;
+}
+
+export function isUserAdmin(emailOrCpfOrUser?: string | Record<string, any> | null): boolean {
+  if (!emailOrCpfOrUser) return false;
+
+  if (typeof emailOrCpfOrUser === 'object') {
+    if (emailOrCpfOrUser.app_metadata?.role === 'admin') return true;
+    return isUserAdmin(emailOrCpfOrUser.email) || isUserAdmin(emailOrCpfOrUser.id);
+  }
+
+  const clean = emailOrCpfOrUser.trim().toLowerCase();
+  if (!clean) return false;
+
+  if (ADMIN_CANONICAL_ID && clean === ADMIN_CANONICAL_ID.toLowerCase()) return true;
+  if (ADMIN_CPF && clean === `admin-${ADMIN_CPF}`.toLowerCase()) return true;
+
   const cleanCpf = clean.split('@')[0].replace(/\D/g, '');
-  if (cleanCpf === ADMIN_CPF) return true;
+  if (ADMIN_CPF && cleanCpf === ADMIN_CPF) return true;
+
   return ADMIN_EMAILS.some(e => e.toLowerCase() === clean);
 }
 
 export function sanitizeAdminUser(u: any): any {
   if (!u) return u;
-  const isAdm = isUserAdmin(u.email) || isUserAdmin(u.id);
-  if (!isAdm) return u;
+  const isAdm = isUserAdmin(u);
+  if (!isAdm || !ADMIN_CANONICAL_ID) return u;
   return {
     ...u,
     id: ADMIN_CANONICAL_ID,
-    email: ADMIN_EMAIL,
+    email: ADMIN_EMAIL || u.email,
     user_metadata: {
       ...(u.user_metadata || {}),
-      email: ADMIN_EMAIL,
-      cpf: ADMIN_CPF,
+      email: ADMIN_EMAIL || u.email,
+      ...(ADMIN_CPF ? { cpf: ADMIN_CPF } : {}),
       full_name: u.user_metadata?.full_name || 'Administrador Principal'
     }
   };
@@ -69,15 +121,13 @@ type AuthContextType = {
   isAdmin: boolean;
   trialInfo: TrialInfo;
   hasModuleAccess: (module: 'birds' | 'lots' | 'eggs' | 'vitrine' | 'sales') => boolean;
-  lastWebhookConfirmation: number | null;
   isPasswordRecovery: boolean;
   setIsPasswordRecovery: (value: boolean) => void;
   signIn: (identifier: string, password?: string) => Promise<{ error: any }>;
   sendPasswordReset: (identifier: string) => Promise<{ error: any; email?: string }>;
   updatePassword: (newPassword: string) => Promise<{ error: any }>;
   linkCpfToUser: (cpfInput: string) => Promise<{ error: any }>;
-  activateSubscription: (plan: SubscriptionPlan) => Promise<{ error: any }>;
-  triggerWebhookPayment: (plan: SubscriptionPlan, targetEmailOrCpf?: string) => Promise<{ error: any }>;
+  refreshSubscriptionStatus: () => Promise<{ active: boolean; expiresAt: string | null }>;
   signOut: () => Promise<void>;
 };
 
@@ -129,7 +179,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   });
   const [isExpired, setIsExpired] = useState(false);
-  const [lastWebhookConfirmation, setLastWebhookConfirmation] = useState<number | null>(null);
+  const [dbIsAdmin, setDbIsAdmin] = useState(false);
   const [trialInfo, setTrialInfo] = useState<TrialInfo>({
     isTrial: false,
     remainingDays: 0,
@@ -153,12 +203,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const cleanCpf = userEmail ? userEmail.split('@')[0] : '';
     if (!cleanCpf && !userEmail) return;
 
-    if (isUserAdmin(userEmail) || isUserAdmin(cleanCpf) || isUserAdmin(targetUser.id)) {
+    if (isUserAdmin(targetUser)) {
+      setDbIsAdmin(true);
       setIsExpired(false);
       setTrialInfo({ isTrial: false, remainingDays: 9999, expiresAt: null });
-      setLinkedCpf(ADMIN_CPF);
-      try { localStorage.setItem('@mura-manager:user-cpf', ADMIN_CPF); } catch {}
-      if (targetUser.email !== ADMIN_EMAIL) {
+      if (ADMIN_CPF) {
+        setLinkedCpf(ADMIN_CPF);
+        try { localStorage.setItem('@mura-manager:user-cpf', ADMIN_CPF); } catch {}
+      }
+      if (ADMIN_EMAIL && targetUser.email !== ADMIN_EMAIL) {
         const fixed = sanitizeAdminUser(targetUser);
         setUser(fixed);
         try { localStorage.setItem('@mura-manager:cached-user', JSON.stringify(fixed)); } catch {}
@@ -192,18 +245,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clientNome = localData?.nome ?? null;
         rawExpiresAt = localData?.expires_at ?? storedExpiresAt;
       } else {
-        const normEmail = userEmail ? userEmail.toLowerCase().trim() : '';
-        let query = supabase!.from('allowed_cpfs').select('cpf, expires_at, email, nome');
+        const { orFilter, safeEmail, safeCpf } = buildSafeEmailOrCpfFilter(userEmail, cleanCpf);
+        // Consulta papel administrativo no banco (profiles) e status em allowed_cpfs (somente SELECT)
+        const [{ data: profileData }, queryRes] = await Promise.all([
+          targetUser.id
+            ? supabase!.from('profiles').select('role, is_admin').eq('id', targetUser.id).maybeSingle()
+            : Promise.resolve({ data: null }),
+          (async () => {
+            if (!orFilter && !safeEmail && !safeCpf) {
+              return { data: null, error: null };
+            }
+            let query = supabase!.from('allowed_cpfs').select('cpf, expires_at, email, nome, role, is_admin');
+            if (orFilter) {
+              query = query.or(orFilter);
+            } else if (safeEmail) {
+              query = query.ilike('email', safeEmail);
+            } else if (safeCpf) {
+              query = query.eq('cpf', safeCpf);
+            }
+            return query.maybeSingle();
+          })()
+        ]);
 
-        if (normEmail && cleanCpf) {
-          query = query.or(`email.ilike.${normEmail},cpf.eq.${cleanCpf}`);
-        } else if (normEmail) {
-          query = query.ilike('email', normEmail);
-        } else if (cleanCpf) {
-          query = query.eq('cpf', cleanCpf);
+        const { data, error } = queryRes;
+
+        const hasBackendAdminRole = Boolean(
+          targetUser?.app_metadata?.role === 'admin' ||
+          (profileData as any)?.role === 'admin' ||
+          (profileData as any)?.is_admin === true ||
+          (data as any)?.role === 'admin' ||
+          (data as any)?.is_admin === true
+        );
+        if (hasBackendAdminRole) {
+          setDbIsAdmin(true);
+          setIsExpired(false);
+          setTrialInfo({ isTrial: false, remainingDays: 9999, expiresAt: null });
+          return;
         }
-
-        const { data, error } = await query.maybeSingle();
 
         if (error) {
           console.error('Erro ao validar acesso do usuário ativo:', error);
@@ -211,18 +289,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
 
         if (!data && userEmail) {
-          const initialExpires = storedExpiresAt || (targetUser?.created_at 
+          // Modo somente leitura: calcula janela de trial localmente a partir de created_at sem escrever em allowed_cpfs
+          const initialExpires = storedExpiresAt || (targetUser?.created_at
             ? new Date(new Date(targetUser.created_at).getTime() + 7 * 86400000).toISOString()
             : new Date(Date.now() + 7 * 86400000).toISOString());
-
-          const tempCpf = Math.floor(10000000000 + Math.random() * 90000000000).toString();
-          const newClient = {
-            cpf: tempCpf,
-            nome: targetUser.user_metadata?.full_name || userEmail.split('@')[0] || 'Novo Usuário Social',
-            email: normEmail,
-            expires_at: initialExpires
-          };
-          await supabase!.from('allowed_cpfs').insert([newClient]);
           await localforage.setItem(`@mura-manager:locked-trial-expires:${userKey}`, initialExpires);
           rawExpiresAt = initialExpires;
         } else {
@@ -359,16 +429,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Validação em segundo plano sem travar o carregamento da tela
         validateUserAccess(u);
       } else {
-        // Tenta auto-login silencioso se era o Administrador Principal
         // Se não há sessão remota ativa, limpa qualquer resíduo anterior
         setUser(null);
         setSession(null);
         setLinkedCpf('');
-        try {
-          localStorage.removeItem('@mura-manager:cached-user');
-          localStorage.removeItem('@mura-manager:cached-session');
-          localStorage.removeItem('@mura-manager:user-cpf');
-        } catch {}
+        clearSensitiveAuthCaches();
       }
       setLoading(false);
       clearTimeout(safetyTimeout);
@@ -387,11 +452,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser(null);
         setSession(null);
         setLinkedCpf('');
-        try {
-          localStorage.removeItem('@mura-manager:cached-user');
-          localStorage.removeItem('@mura-manager:cached-session');
-          localStorage.removeItem('@mura-manager:user-cpf');
-        } catch {}
+        setDbIsAdmin(false);
+        clearSensitiveAuthCaches();
+        localforage.removeItem('@mura-manager:local-session').catch(() => {});
+        if (typeof window !== 'undefined' && _event === 'SIGNED_OUT') {
+          window.dispatchEvent(new CustomEvent('mura-user-signed-out'));
+        }
         setLoading(false);
         return;
       }
@@ -401,6 +467,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser((prevUser: any) => {
           if (prevUser && prevUser.id === u.id && prevUser.email === u.email) {
             return prevUser;
+          }
+          if (prevUser && prevUser.id && prevUser.id !== u.id) {
+            haltAndInvalidateSync(prevUser.id);
+            clearSensitiveAuthCaches();
           }
           return u;
         });
@@ -439,12 +509,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return { error: { message: 'Por favor, insira um CPF válido com 11 dígitos ou um e-mail válido.' } };
     }
 
-    const isAdmin = isUserAdmin(identifier) || isUserAdmin(cleanId) || cleanId === ADMIN_CPF || cleanId.toLowerCase() === ADMIN_EMAIL;
+    const isAdminSignIn = Boolean(
+      isUserAdmin(identifier) ||
+      isUserAdmin(cleanId) ||
+      (ADMIN_CPF && cleanId === ADMIN_CPF) ||
+      (ADMIN_EMAIL && cleanId.toLowerCase() === ADMIN_EMAIL.toLowerCase())
+    );
 
-    // ══════════════════════════════════════════════════════
-    // ADMIN ÚNICO: galosmurabrasill@gmail.com & 14477751630
-    // ══════════════════════════════════════════════════════
-    if (isAdmin) {
+    if (isAdminSignIn) {
       if (!passwordInput || !passwordInput.trim()) {
         return { error: { message: 'A senha de acesso é obrigatória para autenticar o administrador.' } };
       }
@@ -453,8 +525,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const candidateEmails = [
           ADMIN_EMAIL,
           ADMIN_AUTH_EMAIL,
-          `${ADMIN_CPF}@mura.com`
-        ];
+          ADMIN_CPF ? `${ADMIN_CPF}@mura.com` : ''
+        ].filter(Boolean);
 
         let loggedData: any = null;
         let lastAuthError: any = null;
@@ -521,8 +593,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (localData.expires_at && new Date(localData.expires_at) < new Date()) {
         return { error: { message: 'Seu acesso expirou. Entre em contato com o administrador para renovar.' } };
       }
-      if (localData.senha && localData.senha !== passwordInput) {
-        return { error: { message: 'Senha incorreta.' } };
+      if (localData.passwordHash) {
+        const computedHash = await hashLocalPassword(passwordInput, localData.cpf || localData.email || '');
+        if (localData.passwordHash !== computedHash) {
+          return { error: { message: 'Senha incorreta.' } };
+        }
       }
 
       const mockSession = {
@@ -691,13 +766,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return { error: { message: 'Nenhum usuário logado para vincular o CPF.' } };
     }
 
-    if (cleanCpf === ADMIN_CPF && emailToUse !== ADMIN_EMAIL) {
+    if (ADMIN_CPF && cleanCpf === ADMIN_CPF && ADMIN_EMAIL && emailToUse !== ADMIN_EMAIL.toLowerCase()) {
       return { error: { message: 'Este CPF é de uso exclusivo da administração.' } };
     }
 
     try {
       if (isSupabaseConfigured) {
-        // Verifica se o CPF já pertence a outro usuário com email diferente
+        // Somente leitura em allowed_cpfs: verifica se o CPF já pertence a outro usuário
         const { data: existing } = await supabase!
           .from('allowed_cpfs')
           .select('email')
@@ -709,22 +784,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return { error: { message: 'Este CPF já está associado a outra conta do Mura Manager.' } };
         }
 
-        // Atualiza a tabela allowed_cpfs com o CPF do usuário
-        const { error: updateErr } = await supabase!
-          .from('allowed_cpfs')
-          .update({ cpf: cleanCpf })
-          .eq('email', emailToUse);
-
-        if (updateErr) {
-          console.warn('Tentando upsert de CPF...', updateErr);
-          await supabase!
-            .from('allowed_cpfs')
-            .upsert({
-              email: emailToUse,
-              cpf: cleanCpf,
-              nome: emailToUse.split('@')[0],
-            }, { onConflict: 'email' });
-        }
+        // Vincula o CPF aos metadados do próprio usuário autenticado no Supabase Auth
+        await supabase!.auth.updateUser({
+          data: { cpf: cleanCpf }
+        }).catch(() => {});
       } else {
         const localList = await localforage.getItem<any[]>('@mura-manager:local-allowed-cpfs') || [];
         const existingLocal = localList.find(item => item.cpf === cleanCpf && item.email?.toLowerCase() !== emailToUse);
@@ -759,13 +822,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
     setSession(null);
     setLinkedCpf('');
+    setDbIsAdmin(false);
 
-    // 2. Limpa cache local
+    // 2. Limpa cache local estrito de sessão e metadados do criador
+    clearSensitiveAuthCaches();
     try {
-      localStorage.removeItem('@mura-manager:cached-user');
-      localStorage.removeItem('@mura-manager:cached-session');
-      localStorage.removeItem('@mura-manager:user-cpf');
-      sessionStorage.clear();
       await localforage.removeItem('@mura-manager:local-session');
     } catch (err) {
       console.error('Erro ao limpar cache local de sessão:', err);
@@ -803,221 +864,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return '';
   };
 
-  const activateSubscription = async (plan: SubscriptionPlan) => {
-    if (!user) return { error: { message: 'Usuário não autenticado.' } };
+  /**
+   * Consulta somente leitura (SELECT) do status da assinatura no servidor.
+   * A liberação/extensão de dias é responsabilidade exclusiva do backend (Webhook Mercado Pago -> service_role).
+   */
+  const refreshSubscriptionStatus = useCallback(async (): Promise<{ active: boolean; expiresAt: string | null }> => {
+    if (!user) return { active: false, expiresAt: null };
+    await validateUserAccess(user);
 
-    const days = plan === 'yearly' ? 365 : 30;
-    const userEmail = user.email;
+    const userEmail = user.email?.toLowerCase().trim() || '';
     const cleanCpf = getCpf();
-    const userKey = user.id || userEmail || cleanCpf;
-
-    try {
-      let existingExpiresAt: string | null = trialInfo?.expiresAt || null;
-
-      if (!existingExpiresAt) {
-        if (!isSupabaseConfigured) {
-          const localAllowedList = (await localforage.getItem<any[]>('@mura-manager:local-allowed-cpfs')) || [];
-          const existing = localAllowedList.find(
-            (item) => (userEmail && item.email === userEmail) || (cleanCpf && item.cpf === cleanCpf)
-          );
-          existingExpiresAt = existing?.expires_at || null;
-        } else {
-          const query = userEmail ? `email.eq.${userEmail}` : `cpf.eq.${cleanCpf}`;
-          const { data } = await supabase!
-            .from('allowed_cpfs')
-            .select('expires_at')
-            .or(query)
-            .maybeSingle();
-          existingExpiresAt = data?.expires_at || null;
-        }
-      }
-
-      // Soma o tempo restante com os novos dias contratados
-      const now = Date.now();
-      let currentExpiryMs = 0;
-      if (existingExpiresAt) {
-        const parsed = parseIsoDate(existingExpiresAt);
-        if (parsed) currentExpiryMs = parsed.getTime();
-      }
-
-      const baseTimeMs = currentExpiryMs > now ? currentExpiryMs : now;
-      const additionalMs = days * 86400000;
-      const newExpiresAt = new Date(baseTimeMs + additionalMs).toISOString();
-      const totalRemainingMs = baseTimeMs + additionalMs - now;
-      const calculatedDaysRemaining = Math.max(1, Math.ceil(totalRemainingMs / (1000 * 60 * 60 * 24)));
-
-      const planTag = plan === 'monthly' ? '[COMUM]' : plan === 'pro_monthly' ? '[COMPLETO]' : '[ANUAL]';
-
-      if (!isSupabaseConfigured) {
-        const localAllowedList = (await localforage.getItem<any[]>('@mura-manager:local-allowed-cpfs')) || [];
-        const index = localAllowedList.findIndex(
-          (item) => (userEmail && item.email === userEmail) || (cleanCpf && item.cpf === cleanCpf)
-        );
-
-        if (index >= 0) {
-          localAllowedList[index].expires_at = newExpiresAt;
-          const curNome = (localAllowedList[index].nome || '').replace(/\[(COMUM|COMPLETO|ANUAL|PRO)\]/gi, '').trim();
-          localAllowedList[index].nome = `${curNome || 'Cliente'} ${planTag}`.trim();
-        } else {
-          localAllowedList.push({
-            cpf: cleanCpf || Math.floor(10000000000 + Math.random() * 90000000000).toString(),
-            nome: `Cliente ${planTag}`,
-            email: userEmail,
-            expires_at: newExpiresAt
-          });
-        }
-        await localforage.setItem('@mura-manager:local-allowed-cpfs', localAllowedList);
-      } else {
-        const { data: curRecord } = await supabase!.from('allowed_cpfs').select('nome').or(`email.eq.${userEmail},cpf.eq.${cleanCpf}`).maybeSingle();
-        const baseNome = (curRecord?.nome || user?.user_metadata?.full_name || userEmail?.split('@')[0] || 'Cliente').replace(/\[(COMUM|COMPLETO|ANUAL|PRO)\]/gi, '').trim();
-        const taggedNome = `${baseNome} ${planTag}`.trim();
-
-        const { error: updateErr } = await supabase!
-          .from('allowed_cpfs')
-          .update({ expires_at: newExpiresAt, nome: taggedNome })
-          .or(`email.eq.${userEmail},cpf.eq.${cleanCpf}`);
-
-        if (updateErr) {
-          await supabase!.from('allowed_cpfs').insert([
-            {
-              cpf: cleanCpf || Math.floor(10000000000 + Math.random() * 90000000000).toString(),
-              nome: taggedNome,
-              email: userEmail,
-              expires_at: newExpiresAt
-            }
-          ]);
-        }
-      }
-
-      if (userKey) {
-        await localforage.setItem(`@mura-manager:user-is-paid:${userKey}`, 'true');
-        await localforage.setItem(`@mura-manager:locked-trial-expires:${userKey}`, newExpiresAt);
-        await localforage.setItem(`@mura-manager:user-plan:${userKey}`, plan);
-        try { localStorage.setItem('@mura-manager:user-plan', plan); } catch {}
-      }
-
-      setIsExpired(false);
-      setTrialInfo({
-        isTrial: false,
-        isPaid: true,
-        remainingDays: calculatedDaysRemaining,
-        expiresAt: newExpiresAt,
-        planType: plan
-      });
-
-      return { error: null };
-    } catch (err: any) {
-      console.error('Erro ao ativar assinatura automaticamente:', err);
-      return { error: err };
+    if (!isSupabaseConfigured) {
+      const localList = (await localforage.getItem<any[]>('@mura-manager:local-allowed-cpfs')) || [];
+      const found = localList.find(
+        (item) => (userEmail && item.email?.toLowerCase() === userEmail) || (cleanCpf && item.cpf === cleanCpf)
+      );
+      const exp = parseIsoDate(found?.expires_at);
+      return { active: Boolean(exp && exp.getTime() > Date.now()), expiresAt: found?.expires_at || null };
     }
-  };
 
-  const triggerWebhookPayment = async (plan: SubscriptionPlan, targetEmailOrCpf?: string) => {
-    const emailToUse = targetEmailOrCpf || user?.email;
-    const cleanCpfToUse = targetEmailOrCpf?.replace(/\D/g, '') || getCpf();
-    if (!emailToUse && !cleanCpfToUse) return { error: { message: 'Identificador do usuário não encontrado.' } };
-
-    const days = plan === 'yearly' ? 365 : 30;
-    const userKey = user?.id || emailToUse || cleanCpfToUse;
-
-    try {
-      let existingExpiresAt: string | null = (emailToUse === user?.email || !targetEmailOrCpf) ? trialInfo?.expiresAt : null;
-
-      if (!isSupabaseConfigured) {
-        const localAllowedList = (await localforage.getItem<any[]>('@mura-manager:local-allowed-cpfs')) || [];
-        const existing = localAllowedList.find(
-          (item) => (emailToUse && item.email === emailToUse) || (cleanCpfToUse && item.cpf === cleanCpfToUse)
-        );
-        if (existing?.expires_at) existingExpiresAt = existing.expires_at;
-      } else {
-        const query = emailToUse ? `email.eq.${emailToUse}` : `cpf.eq.${cleanCpfToUse}`;
-        const { data } = await supabase!
-          .from('allowed_cpfs')
-          .select('expires_at')
-          .or(query)
-          .maybeSingle();
-        if (data?.expires_at) existingExpiresAt = data.expires_at;
-      }
-
-      const now = Date.now();
-      let currentExpiryMs = 0;
-      if (existingExpiresAt) {
-        const parsed = parseIsoDate(existingExpiresAt);
-        if (parsed) currentExpiryMs = parsed.getTime();
-      }
-
-      const baseTimeMs = currentExpiryMs > now ? currentExpiryMs : now;
-      const additionalMs = days * 86400000;
-      const newExpiresAt = new Date(baseTimeMs + additionalMs).toISOString();
-      const totalRemainingMs = baseTimeMs + additionalMs - now;
-      const calculatedDaysRemaining = Math.max(1, Math.ceil(totalRemainingMs / (1000 * 60 * 60 * 24)));
-      const planTag = plan === 'monthly' ? '[COMUM]' : plan === 'pro_monthly' ? '[COMPLETO]' : '[ANUAL]';
-
-      if (!isSupabaseConfigured) {
-        const localAllowedList = (await localforage.getItem<any[]>('@mura-manager:local-allowed-cpfs')) || [];
-        const index = localAllowedList.findIndex(
-          (item) => (emailToUse && item.email === emailToUse) || (cleanCpfToUse && item.cpf === cleanCpfToUse)
-        );
-
-        if (index >= 0) {
-          localAllowedList[index].expires_at = newExpiresAt;
-          const curNome = (localAllowedList[index].nome || '').replace(/\[(COMUM|COMPLETO|ANUAL|PRO)\]/gi, '').trim();
-          localAllowedList[index].nome = `${curNome || 'Cliente'} ${planTag}`.trim();
-        } else {
-          localAllowedList.push({
-            cpf: cleanCpfToUse || Math.floor(10000000000 + Math.random() * 90000000000).toString(),
-            nome: `Cliente ${planTag}`,
-            email: emailToUse,
-            expires_at: newExpiresAt
-          });
-        }
-        await localforage.setItem('@mura-manager:local-allowed-cpfs', localAllowedList);
-      } else {
-        const query = emailToUse ? `email.eq.${emailToUse}` : `cpf.eq.${cleanCpfToUse}`;
-        const { data: curRecord } = await supabase!.from('allowed_cpfs').select('nome').or(query).maybeSingle();
-        const baseNome = (curRecord?.nome || user?.user_metadata?.full_name || emailToUse?.split('@')[0] || 'Cliente').replace(/\[(COMUM|COMPLETO|ANUAL|PRO)\]/gi, '').trim();
-        const taggedNome = `${baseNome} ${planTag}`.trim();
-
-        const { error: updateErr } = await supabase!
-          .from('allowed_cpfs')
-          .update({ expires_at: newExpiresAt, nome: taggedNome })
-          .or(query);
-
-        if (updateErr) {
-          await supabase!.from('allowed_cpfs').insert([
-            {
-              cpf: cleanCpfToUse || Math.floor(10000000000 + Math.random() * 90000000000).toString(),
-              nome: taggedNome,
-              email: emailToUse,
-              expires_at: newExpiresAt
-            }
-          ]);
-        }
-      }
-
-      if (userKey) {
-        await localforage.setItem(`@mura-manager:user-is-paid:${userKey}`, 'true');
-        await localforage.setItem(`@mura-manager:locked-trial-expires:${userKey}`, newExpiresAt);
-        await localforage.setItem(`@mura-manager:user-plan:${userKey}`, plan);
-        try { localStorage.setItem('@mura-manager:user-plan', plan); } catch {}
-      }
-
-      setIsExpired(false);
-      setLastWebhookConfirmation(Date.now());
-      setTrialInfo({
-        isTrial: false,
-        isPaid: true,
-        remainingDays: calculatedDaysRemaining,
-        expiresAt: newExpiresAt,
-        planType: plan
-      });
-
-      return { error: null };
-    } catch (err: any) {
-      console.error('Erro ao processar Webhook de pagamento:', err);
-      return { error: err };
+    const { orFilter, safeEmail, safeCpf } = buildSafeEmailOrCpfFilter(userEmail, cleanCpf);
+    let query = supabase!.from('allowed_cpfs').select('expires_at, nome');
+    if (orFilter) {
+      query = query.or(orFilter);
+    } else if (safeEmail) {
+      query = query.ilike('email', safeEmail);
+    } else if (safeCpf) {
+      query = query.eq('cpf', safeCpf);
+    } else {
+      return { active: false, expiresAt: null };
     }
-  };
+
+    const { data } = await query.maybeSingle();
+    const exp = parseIsoDate(data?.expires_at);
+    const active = Boolean(exp && exp.getTime() > Date.now());
+    return { active, expiresAt: data?.expires_at || null };
+  }, [user, linkedCpf]);
 
   // Verificação periódica de acesso (a cada 10 minutos) para capturar aprovações de Webhook do gateway
   useEffect(() => {
@@ -1027,7 +909,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const userEmail = user.email;
     if (!cleanCpf && !userEmail) return;
 
-    if (cleanCpf === ADMIN_CPF) {
+    if (ADMIN_CPF && cleanCpf === ADMIN_CPF) {
+      setDbIsAdmin(true);
       setIsExpired(false);
       setTrialInfo({ isTrial: false, remainingDays: 999, expiresAt: null });
       return;
@@ -1060,22 +943,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           clientNome = localData?.nome ?? null;
           rawExpiresAt = localData?.expires_at ?? storedExpiresAt;
         } else {
-          // Validação online no Supabase com busca segura
-          const normEmail = userEmail ? userEmail.toLowerCase().trim() : '';
-          let query = supabase!.from('allowed_cpfs').select('cpf, expires_at, email, nome');
+          // Validação online no Supabase (somente leitura)
+          const { orFilter, safeEmail, safeCpf } = buildSafeEmailOrCpfFilter(userEmail, cleanCpf);
+          let data: any = null;
+          let error: any = null;
 
-          if (normEmail && cleanCpf) {
-            query = query.or(`email.ilike.${normEmail},cpf.eq.${cleanCpf}`);
-          } else if (normEmail) {
-            query = query.ilike('email', normEmail);
-          } else if (cleanCpf) {
-            query = query.eq('cpf', cleanCpf);
+          if (orFilter || safeEmail || safeCpf) {
+            let query = supabase!.from('allowed_cpfs').select('cpf, expires_at, email, nome, role, is_admin');
+
+            if (orFilter) {
+              query = query.or(orFilter);
+            } else if (safeEmail) {
+              query = query.ilike('email', safeEmail);
+            } else if (safeCpf) {
+              query = query.eq('cpf', safeCpf);
+            }
+
+            const res = await query.maybeSingle();
+            data = res.data;
+            error = res.error;
           }
-
-          const { data, error } = await query.maybeSingle();
 
           if (error) {
             console.error('Erro ao validar acesso do usuário ativo:', error);
+            return;
+          }
+
+          if (user?.app_metadata?.role === 'admin' || (data as any)?.role === 'admin' || (data as any)?.is_admin === true) {
+            setDbIsAdmin(true);
+            setIsExpired(false);
+            setTrialInfo({ isTrial: false, remainingDays: 999, expiresAt: null });
             return;
           }
 
@@ -1083,15 +980,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             const initialExpires = storedExpiresAt || (user?.created_at 
               ? new Date(new Date(user.created_at).getTime() + 7 * 86400000).toISOString()
               : new Date(Date.now() + 7 * 86400000).toISOString());
-
-            const tempCpf = Math.floor(10000000000 + Math.random() * 90000000000).toString();
-            const newClient = {
-              cpf: tempCpf,
-              nome: user.user_metadata?.full_name || userEmail.split('@')[0] || 'Novo Usuário Social',
-              email: normEmail,
-              expires_at: initialExpires
-            };
-            await supabase!.from('allowed_cpfs').insert([newClient]);
             await localforage.setItem(`@mura-manager:locked-trial-expires:${userKey}`, initialExpires);
             rawExpiresAt = initialExpires;
           } else {
@@ -1183,9 +1071,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [user]);
 
+  const computedIsAdmin = Boolean(
+    dbIsAdmin ||
+    (user ? isUserAdmin(user) : isUserAdmin(getCpf()))
+  );
+
   const hasModuleAccess = useCallback((module: 'birds' | 'lots' | 'eggs' | 'vitrine' | 'sales'): boolean => {
     // 1. Admin sempre tem acesso completo e irrestrito
-    if (isUserAdmin(user?.email) || isUserAdmin(getCpf()) || isUserAdmin(user?.id)) {
+    if (computedIsAdmin) {
       return true;
     }
     // 2. Os 7 dias de teste gratuito liberam TUDO
@@ -1219,19 +1112,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       session,
       loading,
       isLocalMode: !isSupabaseConfigured,
-      isExpired: (user ? (isUserAdmin(user.email) || isUserAdmin(user.id)) : isUserAdmin(getCpf())) ? false : isExpired,
-      isAdmin: Boolean(user ? (isUserAdmin(user.email) || isUserAdmin(user.id)) : isUserAdmin(getCpf())),
+      isExpired: computedIsAdmin ? false : isExpired,
+      isAdmin: computedIsAdmin,
       trialInfo,
       hasModuleAccess,
-      lastWebhookConfirmation,
       isPasswordRecovery,
       setIsPasswordRecovery,
       signIn,
       sendPasswordReset,
       updatePassword,
       linkCpfToUser,
-      activateSubscription,
-      triggerWebhookPayment,
+      refreshSubscriptionStatus,
       signOut
     }}>
       {children}

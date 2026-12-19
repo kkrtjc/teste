@@ -1,0 +1,20 @@
+{
+  "timeframe": "3m",
+  "entry_requirements": {
+    "require_structure": true,
+    "structure_pattern": "choch_or_bos",
+    "require_ma_trend": true,
+    "require_volume": true,
+    "min_volume_ratio": 1,
+    "require_fib": false,
+    "fib_min_level": 2,
+    "require_bollinger": false,
+    "require_htf": true,
+    "htf_strict": false
+  },
+  "mtf_timeframes": [
+    "1d",
+    "4h",
+    "1h"
+  ]
+}

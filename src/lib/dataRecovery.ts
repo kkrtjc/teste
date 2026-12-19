@@ -246,12 +246,13 @@ export async function deepScanAllStorage(currentUserId?: string): Promise<{ coun
       const isAdmin = Boolean(currentUserId && isUserAdmin(currentUserId));
       const keysToPopulate: string[] = [];
       if (isAdmin) {
-        keysToPopulate.push(
-          '@mura-manager:admin:birds',
-          `@mura-manager:${ADMIN_CPF}:birds`,
-          `@mura-manager:${ADMIN_CANONICAL_ID}:birds`,
-          `@mura-manager:admin-${ADMIN_CPF}:birds`
-        );
+        keysToPopulate.push('@mura-manager:admin:birds');
+        if (ADMIN_CPF) {
+          keysToPopulate.push(`@mura-manager:${ADMIN_CPF}:birds`, `@mura-manager:admin-${ADMIN_CPF}:birds`);
+        }
+        if (ADMIN_CANONICAL_ID) {
+          keysToPopulate.push(`@mura-manager:${ADMIN_CANONICAL_ID}:birds`);
+        }
         localStorage.setItem('@mura-manager:emergency-birds-backup', JSON.stringify(finalBirds));
         localStorage.setItem('@mura-manager:emergency-backup-date', new Date().toISOString());
       } else if (currentUserId) {
@@ -270,7 +271,7 @@ export async function deepScanAllStorage(currentUserId?: string): Promise<{ coun
     if (supabase) {
       try {
         const isAdmin = Boolean(currentUserId && isUserAdmin(currentUserId));
-        const targetUserId = isAdmin ? ADMIN_CANONICAL_ID : currentUserId;
+        const targetUserId = (isAdmin && ADMIN_CANONICAL_ID) ? ADMIN_CANONICAL_ID : currentUserId;
 
         // Valida se há sessão ativa no Supabase antes de tentar a sincronização remota
         if (isAdmin) {

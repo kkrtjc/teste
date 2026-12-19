@@ -21,6 +21,7 @@ import {
   getPendingMutations,
   migrateLegacyOutbox,
   SYNC_MUTATION_SYNCED_EVENT,
+  SYNC_DEAD_LETTER_EVENT,
   type QueueOwner
 } from './syncQueue';
 import { generateId, deterministicUuid, dedupeById } from './id';
@@ -28,6 +29,7 @@ import { clearGenealogyCache } from './genealogy';
 import { deepScanAllStorage } from './dataRecovery';
 import { preloadBirdImagesInBackground, clearBirdCachedImagesSafely } from './birdImageCache';
 import { AtomicStore, shallowEqual } from './appStore';
+import { fetchAllPaginated, shouldSkipBackgroundSync } from './syncPagination';
 import { validateBackupPayload } from './backupValidator';
 import { SyncCoalescer } from './syncCoalescer';
 import type { BirdMovement, NewMovementInput, BirdLike, MovementType, PaymentMethod } from './sales/types';
@@ -1251,7 +1253,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           ? (isUserAdmin(user.email) || isUserAdmin(user.id))
           : (isCurrentUserAdmin || isUserAdmin(cpf))
       );
-      const targetUserId = isAdmin ? ADMIN_CANONICAL_ID : user!.id;
+      const targetUserId = (isAdmin && ADMIN_CANONICAL_ID) ? ADMIN_CANONICAL_ID : user!.id;
 
       // Validação estrita de formato UUID (PostgreSQL rejeita com erro 22P02 se não for UUID)
       const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1272,21 +1274,41 @@ export function AppProvider({ children }: { children: ReactNode }) {
         resSettings,
         resBirdMovements
       ] = await Promise.all([
-        isAdmin
-          ? supabase!.from('breeds').select('*').in('user_id', adminUserIds).order('nome', { ascending: true })
-          : supabase!.from('breeds').select('*').eq('user_id', targetUserId).order('nome', { ascending: true }),
-        isAdmin
-          ? supabase!.from('birds').select('id,anilha,nome,sexo,raca,baia,status,vacinas,origem,casal_id,pai_id,mae_id,is_pai_externo,is_mae_externo,data_nascimento,peso,observacoes,user_id,imagem,imagens').in('user_id', adminUserIds).order('anilha', { ascending: true })
-          : supabase!.from('birds').select('id,anilha,nome,sexo,raca,baia,status,vacinas,origem,casal_id,pai_id,mae_id,is_pai_externo,is_mae_externo,data_nascimento,peso,observacoes,user_id,imagem,imagens').eq('user_id', targetUserId).order('anilha', { ascending: true }),
-        isAdmin
-          ? supabase!.from('couples').select('*').in('user_id', adminUserIds)
-          : supabase!.from('couples').select('*').eq('user_id', targetUserId),
+        fetchAllPaginated<any>(
+          (from, to) =>
+            (isAdmin
+              ? supabase!.from('breeds').select('*').in('user_id', adminUserIds).order('nome', { ascending: true })
+              : supabase!.from('breeds').select('*').eq('user_id', targetUserId).order('nome', { ascending: true })
+            ).range(from, to),
+          { pageSize: 500 }
+        ),
+        fetchAllPaginated<any>(
+          (from, to) =>
+            (isAdmin
+              ? supabase!.from('birds').select('id,anilha,nome,sexo,raca,baia,status,vacinas,origem,casal_id,pai_id,mae_id,is_pai_externo,is_mae_externo,data_nascimento,peso,observacoes,user_id,imagem,imagens').in('user_id', adminUserIds).order('anilha', { ascending: true })
+              : supabase!.from('birds').select('id,anilha,nome,sexo,raca,baia,status,vacinas,origem,casal_id,pai_id,mae_id,is_pai_externo,is_mae_externo,data_nascimento,peso,observacoes,user_id,imagem,imagens').eq('user_id', targetUserId).order('anilha', { ascending: true })
+            ).range(from, to),
+          { pageSize: 500 }
+        ),
+        fetchAllPaginated<any>(
+          (from, to) =>
+            (isAdmin
+              ? supabase!.from('couples').select('*').in('user_id', adminUserIds).order('id', { ascending: true })
+              : supabase!.from('couples').select('*').eq('user_id', targetUserId).order('id', { ascending: true })
+            ).range(from, to),
+          { pageSize: 500 }
+        ),
         isAdmin
           ? supabase!.from('profiles').select('*').in('id', adminUserIds).order('updated_at', { ascending: false }).limit(1)
           : supabase!.from('profiles').select('*').eq('id', targetUserId).maybeSingle(),
-        isAdmin
-          ? (supabase!.from('bird_movements').select('*').in('user_id', adminUserIds).order('data', { ascending: false }) as any).then((r: any) => r, () => ({ data: [], error: null }))
-          : (supabase!.from('bird_movements').select('*').eq('user_id', targetUserId).order('data', { ascending: false }) as any).then((r: any) => r, () => ({ data: [], error: null }))
+        fetchAllPaginated<any>(
+          (from, to) =>
+            ((isAdmin
+              ? supabase!.from('bird_movements').select('*').in('user_id', adminUserIds).order('data', { ascending: false })
+              : supabase!.from('bird_movements').select('*').eq('user_id', targetUserId).order('data', { ascending: false })
+            ) as any).range(from, to),
+          { pageSize: 500 }
+        ).catch(() => ({ data: [], error: null, pagesFetched: 0 }))
       ]);
 
       if (resBirds.error) {
@@ -1354,7 +1376,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           )
         : null;
 
-      if (isAdmin && sbBirdsFromCloud && sbBirdsFromCloud.some((b: any) => b.user_id !== ADMIN_CANONICAL_ID)) {
+      if (isAdmin && ADMIN_CANONICAL_ID && sbBirdsFromCloud && sbBirdsFromCloud.some((b: any) => b.user_id !== ADMIN_CANONICAL_ID)) {
         const toAdopt = sbBirdsFromCloud.filter((b: any) => b.user_id !== ADMIN_CANONICAL_ID).map((b: any) => b.id);
         if (toAdopt.length > 0) {
           supabase!.from('birds').update({ user_id: ADMIN_CANONICAL_ID }).in('id', toAdopt).then(() => {});
@@ -1882,8 +1904,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
             email: localSettings.email || '',
             phone: phoneWithMeta
           };
-          enqueueMutation('profiles', 'upsert', profilePayload, { column: 'id', value: targetUserId }, getQueueOwner());
-          supabase!.from('profiles').upsert(profilePayload).then(() => {});
+          if (typeof (supabase as any)?.rpc === 'function') {
+            (supabase as any)
+              .rpc('rpc_ensure_user_profile', {
+                p_name: profilePayload.name,
+                p_email: profilePayload.email,
+                p_phone: profilePayload.phone,
+                p_photo: profilePayload.photo
+              })
+              .then(
+                ({ error }: any) => {
+                  if (error) {
+                    enqueueMutation('profiles', 'upsert', profilePayload, { column: 'id', value: targetUserId }, getQueueOwner());
+                  }
+                },
+                () => {
+                  enqueueMutation('profiles', 'upsert', profilePayload, { column: 'id', value: targetUserId }, getQueueOwner());
+                }
+              );
+          } else {
+            enqueueMutation('profiles', 'upsert', profilePayload, { column: 'id', value: targetUserId }, getQueueOwner());
+          }
         }
       } else {
         let recoveredSettings: any = null;
@@ -1918,6 +1959,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Função principal de sincronização com o Supabase com deduplicação centralizada Single-Flight
   const syncWithSupabaseBackground = useCallback((force = false): Promise<void> => {
     if (!isSupabaseConfigured || !user) return Promise.resolve();
+    const isHidden = typeof document !== 'undefined' && document.hidden;
+    if (shouldSkipBackgroundSync(lastSyncTimeRef.current, Date.now(), { force, minIntervalMs: 4000, isHidden })) {
+      return Promise.resolve();
+    }
     return syncCoalescerRef.current.requestSync(executeSyncRun, force);
   }, [user, executeSyncRun]);
 
@@ -1936,10 +1981,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const handleSignOutEvent = () => {
       resetAllStateToEmpty();
       lastLoadedUserIdRef.current = null;
+      setIsInitialSyncDone(false);
       const suffixes = ['birds', 'breeds', 'couples', 'settings', 'vitrine-config', 'bird-movements'];
       for (const s of suffixes) {
         localforage.removeItem(`@mura-manager:guest:${s}`).catch(() => {});
       }
+      try {
+        localStorage.removeItem('@mura-manager:cached-farm-settings');
+        localStorage.removeItem('@mura-manager:user-plan');
+      } catch {}
     };
     window.addEventListener('mura-user-signed-out', handleSignOutEvent);
     return () => window.removeEventListener('mura-user-signed-out', handleSignOutEvent);
@@ -2059,9 +2109,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
       triggerRemoteSync();
     };
 
+    const handleDeadLetter = () => {
+      showToast(
+        'Algumas alterações não puderam ser enviadas à nuvem após várias tentativas. Verifique sua conexão e tente novamente.',
+        'error'
+      );
+    };
+
     window.addEventListener('online', handleOnline);
     window.addEventListener('focus', handleFocus);
     window.addEventListener(SYNC_MUTATION_SYNCED_EVENT, handleMutationSynced);
+    window.addEventListener(SYNC_DEAD_LETTER_EVENT, handleDeadLetter);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     // Canal Realtime do Supabase: escuta mudanças nas tabelas e broadcast instantâneo entre abas/aparelhos
@@ -2102,9 +2160,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     realtimeBroadcastChannelRef.current = channel;
 
-    // Timer de checagem periódica defensiva em segundo plano a cada 60 segundos
+    // Timer de checagem periódica defensiva em segundo plano a cada 60 segundos (apenas com aba visível)
     const syncInterval = setInterval(() => {
-      if (navigator.onLine && !isSyncingRef.current) {
+      const isVisible = typeof document === 'undefined' || !document.hidden;
+      if (navigator.onLine && isVisible && !isSyncingRef.current) {
         syncWithSupabaseBackground(true);
       }
     }, 60000);
@@ -2113,6 +2172,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener(SYNC_MUTATION_SYNCED_EVENT, handleMutationSynced);
+      window.removeEventListener(SYNC_DEAD_LETTER_EVENT, handleDeadLetter);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (realtimeDebounceTimerRef.current) clearTimeout(realtimeDebounceTimerRef.current);
       clearInterval(syncInterval);
@@ -2224,7 +2284,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       localforage.setItem(getStorageKey('breeds'), next).catch(err => console.error(err));
       
       if (isSupabaseConfigured && user) {
-        const targetUserId = isCurrentUserAdmin ? ADMIN_CANONICAL_ID : user.id;
+        const targetUserId = (isCurrentUserAdmin && ADMIN_CANONICAL_ID) ? ADMIN_CANONICAL_ID : user.id;
         const payload = {
           id: breedId,
           user_id: targetUserId,
@@ -2413,7 +2473,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       
       if (isSupabaseConfigured && user) {
-        const targetUserId = isCurrentUserAdmin ? ADMIN_CANONICAL_ID : user.id;
+        const targetUserId = (isCurrentUserAdmin && ADMIN_CANONICAL_ID) ? ADMIN_CANONICAL_ID : user.id;
         const payload = {
           id: birdId,
           user_id: targetUserId,
@@ -2770,7 +2830,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       localforage.setItem(getStorageKey('couples'), next).catch(err => console.error(err));
 
       if (isSupabaseConfigured && user) {
-        const targetUserId = isCurrentUserAdmin ? ADMIN_CANONICAL_ID : user.id;
+        const targetUserId = (isCurrentUserAdmin && ADMIN_CANONICAL_ID) ? ADMIN_CANONICAL_ID : user.id;
         const finalObjetivo = formatCoupleObjetivoWithMeta(coupleWithId.objetivo, {
           femeaIds,
           cageName: coupleWithId.cageName,
@@ -2910,7 +2970,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       localforage.setItem(getStorageKey('settings'), next).catch(err => console.error(err));
       try {
         localStorage.setItem('@mura-manager:cached-farm-settings', JSON.stringify(next));
-        const targetUserId = isCurrentUserAdmin ? ADMIN_CANONICAL_ID : (user?.id || 'guest');
+        const targetUserId = (isCurrentUserAdmin && ADMIN_CANONICAL_ID) ? ADMIN_CANONICAL_ID : (user?.id || 'guest');
         localStorage.setItem(`@mura-manager:cached-farm-settings:${targetUserId}`, JSON.stringify(next));
       } catch {}
       if (isCurrentUserAdmin) {
@@ -2918,7 +2978,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       
       if (isSupabaseConfigured && user) {
-        const targetUserId = isCurrentUserAdmin ? ADMIN_CANONICAL_ID : user.id;
+        const targetUserId = (isCurrentUserAdmin && ADMIN_CANONICAL_ID) ? ADMIN_CANONICAL_ID : user.id;
         const phoneWithMeta = formatProfilePhoneWithMeta(next.phone, {
           city: next.city,
           state: next.state,
@@ -2965,7 +3025,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       throw new Error(validation.error);
     }
     const safeData = validation.data;
-    const targetUserId = isCurrentUserAdmin ? ADMIN_CANONICAL_ID : user?.id;
+    const targetUserId = (isCurrentUserAdmin && ADMIN_CANONICAL_ID) ? ADMIN_CANONICAL_ID : user?.id;
     
     if (safeData.breeds && safeData.breeds.length > 0) {
       setBreeds(prev => dedupeById([...prev, ...safeData.breeds!]));
@@ -3318,7 +3378,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return 'outros';
       };
 
-      const targetUserId = isCurrentUserAdmin ? ADMIN_CANONICAL_ID : (user?.id || 'guest');
+      const targetUserId = (isCurrentUserAdmin && ADMIN_CANONICAL_ID) ? ADMIN_CANONICAL_ID : (user?.id || 'guest');
       const cloudPayload = {
         id: outcome.movement.id,
         user_id: targetUserId,
@@ -3341,17 +3401,47 @@ export function AppProvider({ children }: { children: ReactNode }) {
       };
 
       if (isSupabaseConfigured && user) {
-        supabase!
-          .from('bird_movements')
-          .upsert(cloudPayload, { onConflict: 'id' })
-          .then(
-            ({ error }) => {
-              if (error) enqueueMutation('bird_movements', 'upsert', cloudPayload, { column: 'id', value: outcome.movement.id }, getQueueOwner());
-            },
-            () => {
-              enqueueMutation('bird_movements', 'upsert', cloudPayload, { column: 'id', value: outcome.movement.id }, getQueueOwner());
-            }
-          );
+        // Executa movimentação + atualização da ave em transação atômica via RPC (com fallback para Outbox)
+        if (typeof (supabase as any)?.rpc === 'function') {
+          (supabase as any)
+            .rpc('rpc_register_bird_movement', {
+              p_movement_id: cloudPayload.id,
+              p_ave_id: cloudPayload.ave_id,
+              p_tipo: cloudPayload.tipo,
+              p_data: cloudPayload.data,
+              p_ave_snapshot: cloudPayload.ave_snapshot,
+              p_valor_centavos: cloudPayload.valor_centavos,
+              p_comprador_nome: cloudPayload.comprador_nome ?? null,
+              p_comprador_contato: cloudPayload.comprador_contato ?? null,
+              p_forma_pagamento: cloudPayload.forma_pagamento ?? null,
+              p_status_pagamento: cloudPayload.status_pagamento ?? null,
+              p_data_pagamento: cloudPayload.data_pagamento ?? null,
+              p_motivo_perda: cloudPayload.motivo_perda ?? null,
+              p_observacoes: cloudPayload.observacoes ?? null,
+              p_idempotency_key: cloudPayload.id,
+              p_bird_new_status: outcome.birdPatch?.status ?? null
+            })
+            .then(
+              ({ error }: any) => {
+                if (error) enqueueMutation('bird_movements', 'upsert', cloudPayload, { column: 'id', value: outcome.movement.id }, getQueueOwner());
+              },
+              () => {
+                enqueueMutation('bird_movements', 'upsert', cloudPayload, { column: 'id', value: outcome.movement.id }, getQueueOwner());
+              }
+            );
+        } else {
+          supabase!
+            .from('bird_movements')
+            .upsert(cloudPayload, { onConflict: 'id' })
+            .then(
+              ({ error }) => {
+                if (error) enqueueMutation('bird_movements', 'upsert', cloudPayload, { column: 'id', value: outcome.movement.id }, getQueueOwner());
+              },
+              () => {
+                enqueueMutation('bird_movements', 'upsert', cloudPayload, { column: 'id', value: outcome.movement.id }, getQueueOwner());
+              }
+            );
+        }
       }
 
       showToast(

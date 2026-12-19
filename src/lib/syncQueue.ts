@@ -31,6 +31,10 @@ export interface QueuedMutation {
   attempts: number;
   createdAt: number;
   lastAttempt?: number;
+  /** Próximo timestamp (ms) permitido para retentativa após erro transitório (backoff com jitter). */
+  nextRetryAt?: number;
+  /** Contador de falhas transitórias consecutivas para cálculo de backoff exponencial. */
+  transientFailures?: number;
   /** Incrementa a cada coalescência; evita apagar uma versão mais nova enquanto a antiga está em voo. */
   rev?: number;
   /** Identidade e partição da mutação */
@@ -54,10 +58,11 @@ export const DEAD_LETTER_KEY = '@mura-manager:sync-dead-letter';
 export const GUEST_DEAD_LETTER_KEY = '@mura-manager:sync-dead-letter:guest';
 export const QUARANTINE_KEY = '@mura-manager:sync-quarantine';
 export const MAX_ATTEMPTS = 5;
+export const SYNC_DEAD_LETTER_EVENT = 'mura-sync-dead-letter';
 const DEAD_LETTER_LIMIT = 50;
 const QUARANTINE_LIMIT = 200;
 
-export const ADMIN_CANONICAL_ID = (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_ADMIN_CANONICAL_ID) || '99bc6faa-12c7-42f7-852b-d359918ddbc7';
+export const ADMIN_CANONICAL_ID = (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_ADMIN_CANONICAL_ID) || '';
 
 export const SYNC_DROPPED_EVENT = 'mura-sync-dropped';
 export const SYNC_QUEUE_CHANGED_EVENT = 'mura-sync-queue-changed';
@@ -464,13 +469,55 @@ const sameFilter = (a?: QueuedMutation['filter'], b?: QueuedMutation['filter']) 
 
 const isOnlineFlag = () => typeof navigator === 'undefined' || navigator.onLine !== false;
 
+export type SyncErrorCategory = 'transient' | 'auth' | 'permanent';
+
+/**
+ * Classifica falhas de sincronização em:
+ * - 'transient': rede, timeout, 408, 429, 5xx (aguarda backoff com jitter sem descartar).
+ * - 'auth': 401/403 ou códigos RLS/JWT (interrompe envio para evitar loops infinitos).
+ * - 'permanent': erro de payload/schema/constraint (400, 404, 409, 413, 422, 23xxx, PGRST204).
+ */
+export function classifySyncError(err: any): SyncErrorCategory {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return 'transient';
+  const msg = String(err?.message ?? err ?? '').toLowerCase();
+  if (/failed to fetch|networkerror|network request failed|load failed|timeout|timed out|abort|fetch/.test(msg)) {
+    return 'transient';
+  }
+  const status = typeof err?.status === 'number' ? err.status : undefined;
+  if (status !== undefined) {
+    if (status === 0 || status === 408 || status === 429 || status >= 500) return 'transient';
+    if (status === 401 || status === 403) return 'auth';
+    if (status === 400 || status === 404 || status === 409 || status === 413 || status === 422) return 'permanent';
+  }
+  const code = err?.code ? String(err.code) : '';
+  if (['PGRST301', '42501'].includes(code)) return 'auth';
+  if (
+    err?.permanent === true ||
+    ['23503', '23505', '23502', '23514', '22P02', '42P01', 'PGRST100', 'PGRST204'].includes(code)
+  ) {
+    return 'permanent';
+  }
+  return 'permanent';
+}
+
+/**
+ * Calcula backoff exponencial com Equal Jitter para evitar thundering herd na reconexão.
+ */
+export function computeBackoffWithJitterMs(
+  failureCount: number,
+  baseMs = 1000,
+  maxMs = 60_000,
+  randomFn: () => number = Math.random
+): number {
+  const safeFailure = Math.max(1, Math.floor(failureCount));
+  const exp = Math.min(maxMs, baseMs * Math.pow(2, safeFailure - 1));
+  const r = Math.min(1, Math.max(0, randomFn()));
+  return Math.round(exp / 2 + r * (exp / 2));
+}
+
 /** Erro de rede/servidor indisponível = tentar de novo depois, sem gastar tentativas. */
 export function isTransientError(err: any): boolean {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
-  const msg = String(err?.message ?? err ?? '').toLowerCase();
-  if (/failed to fetch|networkerror|network request failed|load failed|timeout|timed out|abort|fetch/.test(msg)) return true;
-  const status = typeof err?.status === 'number' ? err.status : undefined;
-  return status !== undefined && (status === 0 || status === 408 || status === 429 || status >= 500);
+  return classifySyncError(err) === 'transient';
 }
 
 /** Mescla com segurança o payload de mutações, impedindo que URLs de fotos sejam substituídas por Base64 obsoleto */
@@ -541,6 +588,8 @@ function applyMutationToList(
       queue[idx].action = item.payload?.id ? 'upsert' : queue[idx].action;
       queue[idx].payload = mergePayloadSafely(queue[idx].payload, item.payload);
       queue[idx].rev = (queue[idx].rev || 0) + 1;
+      queue[idx].nextRetryAt = undefined;
+      queue[idx].transientFailures = 0;
     } else {
       queue.push(item);
     }
@@ -858,6 +907,7 @@ async function moveToDeadLetter(item: QueuedMutation, error: unknown): Promise<v
 
   console.error(`[SyncQueue] Operacao descartada apos ${MAX_ATTEMPTS} tentativas falhas:`, item, error);
   emit(SYNC_DROPPED_EVENT, { mutation: item, table: item.table, action: item.action });
+  emit(SYNC_DEAD_LETTER_EVENT, { table: item.table, action: item.action });
 }
 
 export async function getQuarantineQueue(): Promise<QuarantineEnvelope[]> {
@@ -1297,6 +1347,12 @@ export async function processSyncQueue(targetOwner?: QueueOwner): Promise<{ proc
           const key = targetKey(item);
           if (blocked.has(key)) continue;
 
+          // Respeita janela de backoff exponencial com jitter após erro transitório
+          if (item.nextRetryAt && item.nextRetryAt > Date.now()) {
+            blocked.add(key);
+            continue;
+          }
+
           const sentRev = item.rev || 0;
           // Captura epoch IMEDIATAMENTE antes do HTTP (zero await entre validação e envio)
           const preFireEpoch = currentSessionEpoch;
@@ -1318,7 +1374,8 @@ export async function processSyncQueue(targetOwner?: QueueOwner): Promise<{ proc
             break;
           }
 
-          const transient = error ? !error.permanent && isTransientError(error) : false;
+          const errorCategory = error ? classifySyncError(error) : null;
+          const transient = errorCategory === 'transient';
           let syncedSuccessfully = false;
 
           await withOwnerLock(activeOwner!, async () => {
@@ -1335,15 +1392,31 @@ export async function processSyncQueue(targetOwner?: QueueOwner): Promise<{ proc
                 rerun = true;
               }
             } else if (transient) {
+              const nextFailures = (queue[idx].transientFailures || 0) + 1;
+              queue[idx].transientFailures = nextFailures;
+              queue[idx].lastAttempt = Date.now();
+              queue[idx].nextRetryAt = Date.now() + computeBackoffWithJitterMs(nextFailures);
               blocked.add(key);
               stop = true;
+            } else if (errorCategory === 'auth') {
+              const status = typeof error?.status === 'number' ? error.status : undefined;
+              blocked.add(key);
+              stop = true;
+              if (status === 403 || String(error?.code || '') === '42501') {
+                queue[idx].attempts += 1;
+                queue[idx].lastAttempt = Date.now();
+                if (queue[idx].attempts >= MAX_ATTEMPTS) {
+                  const [dropped] = queue.splice(idx, 1);
+                  await moveToDeadLetter(dropped, error);
+                }
+              }
             } else {
               queue[idx].attempts += 1;
               queue[idx].lastAttempt = Date.now();
               blocked.add(key);
               const isPermanent =
                 error?.permanent === true ||
-                (error?.code && ['23503', '23505', '42P01', 'PGRST100'].includes(String(error.code)));
+                errorCategory === 'permanent';
               if (isPermanent || queue[idx].attempts >= MAX_ATTEMPTS) {
                 const [dropped] = queue.splice(idx, 1);
                 await moveToDeadLetter(dropped, error);

@@ -1,0 +1,13 @@
+{
+  "users": {
+    "adm": {
+      "username": "adm",
+      "password_hash": "$2b$12$EubsZNSCbxi.tR9t/hrc9um98Jz//K41bVw1JZc/267cudllFJ9xW",
+      "role": "admin",
+      "must_change_password": true,
+      "created_at": 1795290459.852344,
+      "active": true
+    }
+  },
+  "backtests": []
+}
