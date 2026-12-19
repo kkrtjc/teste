@@ -1,0 +1,6 @@
+Cenário,Trades,Win Rate,PnL Líquido ($),Taxas ($),Delta PnL ($)
+Baseline (Estratégia Atual),137,29.2%,$-301.95,$617.85,$0.00
+Hipótese 1: Bloquear LONG em 1D=BAIXA,110,28.2%,$-291.65,$509.23,$+10.30
+Hipótese 2: Alinhamento Estrito Macro 1D/4H,31,25.8%,$-74.87,$152.33,$+227.08
+Hipótese 3: Bloquear Operações em Lateralização,68,26.5%,$-272.65,$317.80,$+29.30
+Hipótese 4: Filtro 1H Não Oposto,99,30.3%,$-78.22,$457.58,$+223.73

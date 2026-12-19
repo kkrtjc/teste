@@ -1,0 +1,15 @@
+{
+  "CID_ENTRY_OK": {
+    "client_order_id": "CID_ENTRY_OK",
+    "symbol": "BTC/USDT",
+    "direction": "LONG",
+    "amount": 0.005,
+    "price": 60000.0,
+    "status": "FILLED",
+    "created_at": 1795299879.8282645,
+    "updated_at": 1795299879.837833,
+    "exchange_order_id": "PAPER_CID_ENTRY_OK",
+    "filled_qty": 0.005,
+    "avg_price": 60000.0
+  }
+}

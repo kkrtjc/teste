@@ -1,18 +1,21 @@
 import { useState, useEffect } from 'react';
 import { useAuth, type SubscriptionPlan } from '../lib/AuthContext';
 import { useAppSlice } from '../lib/AppContext';
+import { LandingCheckoutModal } from './LandingCheckoutModal';
 import { 
   ShieldAlert, LogOut, 
-  Sparkles, MessageSquare, Copy, CheckCircle2, Check,
-  CreditCard, QrCode, ShieldCheck, Zap
+  MessageSquare, Copy, CheckCircle2, Check,
+  CreditCard, QrCode, ShieldCheck, Zap, RefreshCw
 } from 'lucide-react';
 
 export function PaywallScreen() {
-  const { signOut, cpf, triggerWebhookPayment, linkCpfToUser } = useAuth();
+  const { signOut, cpf, user, refreshSubscriptionStatus, linkCpfToUser } = useAuth();
   const { farmSettings, showToast } = useAppSlice('farmSettings', 'showToast');
   const [selectedPlan, setSelectedPlan] = useState<SubscriptionPlan>('yearly');
   const [paymentMethod, setPaymentMethod] = useState<'card' | 'pix'>('card');
   const [copied, setCopied] = useState(false);
+  const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
+  const [checkingServer, setCheckingServer] = useState(false);
 
   const pixKey = "mura.manager.pay@gmail.com"; 
   const [paymentCpf, setPaymentCpf] = useState('');
@@ -360,34 +363,43 @@ export function PaywallScreen() {
               />
             </div>
 
-            {/* Botões de Ação PIX */}
+            {/* Botões de Ação PIX (somente fluxo real no gateway + consulta de status no servidor) */}
             <div className="space-y-1.5 pt-1">
               <button 
                 type="button"
                 onClick={async () => {
                   const cleanCpf = paymentCpf.replace(/\D/g, '') || (cpf ? cpf.replace(/\D/g, '') : '');
-                  if (!cleanCpf || cleanCpf.length !== 11) {
-                    showToast('Por favor, digite os 11 dígitos do seu CPF para vincular à sua conta e liberar o acesso.', 'warning');
-                    return;
+                  if (cleanCpf && cleanCpf.length === 11) {
+                    await linkCpfToUser(cleanCpf);
                   }
-
-                  const { error: linkErr } = await linkCpfToUser(cleanCpf);
-                  if (linkErr) {
-                    showToast(`Erro ao vincular CPF: ${linkErr.message}`, 'error');
-                    return;
-                  }
-
-                  const { error } = await triggerWebhookPayment(selectedPlan, cleanCpf);
-                  if (error) {
-                    showToast('Erro ao enviar notificação de liberação.', 'error');
-                  } else {
-                    showToast('Solicitação de liberação enviada com sucesso! Seu CPF foi vinculado à sua conta.', 'success');
-                  }
+                  setIsCheckoutOpen(true);
                 }}
                 className="w-full py-2.5 rounded-xl font-extrabold flex items-center justify-center gap-1.5 active:scale-95 transition-all text-black bg-theme-primary hover:bg-amber-400 text-xs shadow-md cursor-pointer"
               >
-                <Sparkles size={14} />
-                <span>Confirmar Pagamento & Liberação Instantânea</span>
+                <QrCode size={14} />
+                <span>Pagar via PIX Automático (Mercado Pago)</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={checkingServer}
+                onClick={async () => {
+                  setCheckingServer(true);
+                  try {
+                    const { active } = await refreshSubscriptionStatus();
+                    if (active) {
+                      showToast('Pagamento confirmado pelo servidor! Acesso liberado.', 'success');
+                    } else {
+                      showToast('Pagamento ainda não confirmado pelo servidor. Aguarde alguns instantes após pagar.', 'warning');
+                    }
+                  } finally {
+                    setCheckingServer(false);
+                  }
+                }}
+                className="w-full py-2 rounded-xl font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 text-[10px] cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw size={12} className={checkingServer ? 'animate-spin' : ''} />
+                <span>{checkingServer ? 'Consultando servidor...' : 'Já paguei — Verificar Liberação'}</span>
               </button>
 
               <a 
@@ -416,6 +428,23 @@ export function PaywallScreen() {
         </div>
 
       </div>
+
+      <LandingCheckoutModal
+        isOpen={isCheckoutOpen}
+        onClose={() => setIsCheckoutOpen(false)}
+        initialPlan={selectedPlan}
+        startStep="form"
+        currentUser={{
+          cpf: paymentCpf.replace(/\D/g, '') || cpf,
+          nome: farmSettings.name,
+          email: user?.email,
+          whatsapp: farmSettings.phone,
+        }}
+        onSuccess={async () => {
+          await refreshSubscriptionStatus();
+          showToast('Pagamento confirmado! Sincronizando sua liberação...', 'success');
+        }}
+      />
     </div>
   );
 }

@@ -83,13 +83,11 @@ body.modal-open-lock .main-app-scroll,
 
 @layer components {
   .premium-card {
-    @apply bg-theme-surface border border-theme-border rounded-2xl shadow-premium transition-transform duration-200;
-    transform: translateZ(0);
+    @apply bg-theme-surface border border-theme-border rounded-2xl shadow-premium transition-colors duration-150;
   }
   
   .glass-panel {
     @apply bg-theme-surface border border-theme-border/50 shadow-premium;
-    transform: translateZ(0);
   }
   
   .btn-primary {
@@ -113,16 +111,13 @@ body.modal-open-lock .main-app-scroll,
   background: rgba(255, 255, 255, 0.25);
 }
 
-/* 60fps GPU-Accelerated Scroll & Render Helpers */
+/* 60fps Scroll & Render Helpers (otimizado para GPUs móveis com pouca VRAM) */
 .smooth-scroll {
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
-  transform: translateZ(0);
 }
 
 .gpu-accelerated {
-  transform: translate3d(0, 0, 0);
-  -webkit-transform: translate3d(0, 0, 0);
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
 }
@@ -169,21 +164,15 @@ button, a, input, select, textarea, [role="button"] {
 }
 
 .animate-fade-in {
-  animation: fadeIn 0.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  will-change: opacity;
-  transform: translateZ(0);
+  animation: fadeIn 0.12s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .animate-fade-in-up {
-  animation: fadeInUp 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  will-change: transform, opacity;
-  transform: translateZ(0);
+  animation: fadeInUp 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .animate-scale-up {
-  animation: scaleUp 0.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  will-change: transform, opacity;
-  transform: translateZ(0);
+  animation: scaleUp 0.14s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .animate-float {
@@ -240,7 +229,7 @@ button, a, input, select, textarea, [role="button"] {
   animation: shimmer 1.8s ease-in-out infinite;
 }
 
-/* ── ULTRA-PERFORMANCE & GPU ACCELERATION (60 FPS EM APARELHOS ANTIGOS) ── */
+/* ── ULTRA-PERFORMANCE (60 FPS EM APARELHOS ANTIGOS SEM EXPLOSÃO DE CAMADAS GPU) ── */
 .content-visibility-auto {
   content-visibility: auto;
   contain-intrinsic-size: 0 240px;
@@ -249,25 +238,17 @@ button, a, input, select, textarea, [role="button"] {
 .virtualized-card {
   content-visibility: auto;
   contain-intrinsic-size: 0 280px;
-  contain: layout style paint;
-  transform: translateZ(0);
-  backface-visibility: hidden;
-  will-change: transform;
+  contain: layout style;
 }
 
 .virtualized-lot-card {
   content-visibility: auto;
   contain-intrinsic-size: 0 340px;
-  contain: layout style paint;
-  transform: translateZ(0);
-  backface-visibility: hidden;
-  will-change: transform;
+  contain: layout style;
 }
 
 .gpu-accelerated {
-  transform: translateZ(0);
   backface-visibility: hidden;
-  will-change: transform;
 }
 
 /* Otimização de toque e eliminação do atraso de 300ms no Safari / Chrome Mobile */
@@ -276,23 +257,21 @@ button, a, [role="button"] {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* ── ASSISTENTE INTELIGENTE MURA (BORDA PULSANTE ELEGANTE & HARDWARE ACCELERATED 60+ FPS) ── */
+/* ── ASSISTENTE INTELIGENTE MURA (LEVE EM GPUS MÓVEIS) ── */
 @keyframes assistantPulseRing {
-  0% {
-    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.7), 0 0 20px rgba(245, 158, 11, 0.6), inset 0 0 10px rgba(245, 158, 11, 0.15);
+  0%, 100% {
+    opacity: 0.85;
+    transform: scale(1);
   }
   50% {
-    box-shadow: 0 0 0 8px rgba(245, 158, 11, 0.25), 0 0 35px rgba(245, 158, 11, 0.95), inset 0 0 15px rgba(245, 158, 11, 0.25);
-  }
-  100% {
-    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.7), 0 0 20px rgba(245, 158, 11, 0.6), inset 0 0 10px rgba(245, 158, 11, 0.15);
+    opacity: 1;
+    transform: scale(1.03);
   }
 }
 
 .assistant-spotlight-pulse {
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.55), 0 0 18px rgba(245, 158, 11, 0.45);
   animation: assistantPulseRing 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-  will-change: box-shadow;
-  transform: translateZ(0);
 }
 
 /* ── ONBOARDING TOUR — 60fps GPU-Accelerated Spotlight System ── */

@@ -33,7 +33,7 @@ const BreedItemCard = memo(function BreedItemCard({
   return (
     <div 
       onClick={() => onSelect(breed.nome)}
-      className="premium-card content-visibility-auto flex flex-col group cursor-pointer hover:border-theme-primary/50 transition-all overflow-hidden relative bg-theme-surface active:scale-[0.98] touch-manipulation"
+      className="premium-card content-visibility-auto flex flex-col group cursor-pointer hover:border-theme-primary/50 transition-colors overflow-hidden relative bg-theme-surface active:scale-[0.98] touch-manipulation"
     >
       {/* Image block 1:1 */}
       <div className="aspect-square w-full bg-theme-base flex items-center justify-center overflow-hidden relative border-b border-theme-border/30">
@@ -126,7 +126,7 @@ const BirdItemCard = memo(function BirdItemCard({
   return (
     <div
       onClick={() => onSelect(bird.id)}
-      className="premium-card virtualized-card gpu-accelerated flex flex-col group cursor-pointer hover:border-theme-primary/50 transition-all overflow-hidden relative bg-theme-surface active:scale-[0.98] touch-manipulation"
+      className="premium-card virtualized-card flex flex-col group cursor-pointer hover:border-theme-primary/50 transition-colors overflow-hidden relative bg-theme-surface active:scale-[0.98] touch-manipulation"
     >
       {/* Bloco da Foto 1:1 Quadrada Grande igual a de Raças */}
       <div className="aspect-square w-full bg-theme-base flex items-center justify-center overflow-hidden relative border-b border-theme-border/30">
@@ -542,7 +542,7 @@ export function Birds() {
   const [breedFocusFilter, setBreedFocusFilter] = useState<string>('Todos');
   const [birdSearch, setBirdSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
-  const PAGE_SIZE = 30;
+  const PAGE_SIZE = 20;
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
   useEffect(() => {

@@ -2,9 +2,9 @@ import React, { useState, useRef, useEffect, memo } from 'react';
 import { 
   Activity, LogIn, Check, Sparkles, ShieldCheck, Dna,
   TrendingUp, History, Smartphone, Lock, User, Mail, X, Star, Fingerprint,
-  KeyRound, ArrowLeft, CheckCircle2, AlertCircle, ArrowRight
+  KeyRound, ArrowLeft, CheckCircle2, AlertCircle, ArrowRight, Eye, EyeOff
 } from 'lucide-react';
-import { useAuth, isUserAdmin, type SubscriptionPlan } from '../lib/AuthContext';
+import { useAuth, isUserAdmin, hashLocalPassword, type SubscriptionPlan } from '../lib/AuthContext';
 import { LandingCheckoutModal } from '../components/LandingCheckoutModal';
 import { supabase, isSupabaseConfigured } from '../lib/supabaseClient';
 import localforage from 'localforage';
@@ -176,6 +176,7 @@ const LoginFormModal = memo(function LoginFormModal({
 }) {
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
   const [biometricLoading, setBiometricLoading] = useState(false);
@@ -301,13 +302,21 @@ const LoginFormModal = memo(function LoginFormModal({
             <div className="relative">
               <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/30" size={14} />
               <input 
-                type="password" 
+                type={showPassword ? 'text' : 'password'} 
                 required 
                 placeholder="••••••••" 
                 value={password} 
                 onChange={e => setPassword(e.target.value)} 
-                className={inputCls} 
+                className={`${inputCls} pr-10`} 
               />
+              <button
+                type="button"
+                onClick={() => setShowPassword(prev => !prev)}
+                aria-label={showPassword ? 'Ocultar senha' : 'Ver senha'}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/80 transition-colors cursor-pointer"
+              >
+                {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
             </div>
           </div>
 
@@ -331,7 +340,7 @@ const LoginFormModal = memo(function LoginFormModal({
 
           {isLocalMode && (
             <div className="p-2 rounded-lg text-[9px] text-center bg-amber-500/5 border border-amber-500/10 text-amber-400/50">
-              Modo Offline · Admin: 14477751630
+              Modo Offline Ativo
             </div>
           )}
         </form>
@@ -357,6 +366,7 @@ const RegisterFormModal = memo(function RegisterFormModal({
   const [regNome, setRegNome] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regSenha, setRegSenha] = useState('');
+  const [showRegPassword, setShowRegPassword] = useState(false);
   const [regError, setRegError] = useState('');
   const [regLoading, setRegLoading] = useState(false);
 
@@ -395,25 +405,33 @@ const RegisterFormModal = memo(function RegisterFormModal({
       const days = 7;
       const expiresAt = new Date(Date.now() + days * 86400000).toISOString();
       const tempCpf = Math.floor(10000000000 + Math.random() * 90000000000).toString();
-      const clientPayload = {
-        cpf: tempCpf,
-        email: cleanEmail,
-        nome: regNome.trim(),
-        senha: regSenha,
-        expires_at: expiresAt
-      };
 
       if (isSupabaseConfigured) {
-        const { error: insertErr } = await supabase!.from('allowed_cpfs').insert([clientPayload]);
-        if (insertErr) {
-          const list = await localforage.getItem<any[]>('@mura-manager:local-allowed-cpfs') || [];
-          list.push(clientPayload);
-          await localforage.setItem('@mura-manager:local-allowed-cpfs', list);
+        const { error: signUpErr } = await supabase!.auth.signUp({
+          email: cleanEmail,
+          password: regSenha,
+          options: {
+            data: {
+              full_name: regNome.trim(),
+              cpf: tempCpf
+            }
+          }
+        });
+        if (signUpErr) {
+          setRegError(signUpErr.message || 'Erro ao criar conta.');
+          setRegLoading(false);
+          return;
         }
-        await supabase!.auth.signUp({ email: cleanEmail, password: regSenha });
       } else {
+        const passwordHash = await hashLocalPassword(regSenha, tempCpf);
         const list = await localforage.getItem<any[]>('@mura-manager:local-allowed-cpfs') || [];
-        list.push(clientPayload);
+        list.push({
+          cpf: tempCpf,
+          email: cleanEmail,
+          nome: regNome.trim(),
+          passwordHash,
+          expires_at: expiresAt
+        });
         await localforage.setItem('@mura-manager:local-allowed-cpfs', list);
       }
 
@@ -488,13 +506,21 @@ const RegisterFormModal = memo(function RegisterFormModal({
             <div className="relative">
               <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/30" size={14} />
               <input 
-                type="password" 
+                type={showRegPassword ? 'text' : 'password'} 
                 required 
                 placeholder="Mínimo 6 caracteres" 
                 value={regSenha} 
                 onChange={e => setRegSenha(e.target.value)} 
-                className={inputCls} 
+                className={`${inputCls} pr-10`} 
               />
+              <button
+                type="button"
+                onClick={() => setShowRegPassword(prev => !prev)}
+                aria-label={showRegPassword ? 'Ocultar senha' : 'Ver senha'}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/80 transition-colors cursor-pointer"
+              >
+                {showRegPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
             </div>
           </div>
 
@@ -1022,7 +1048,7 @@ export function Login() {
                   <span className="text-xs font-bold text-white/40">/mês</span>
                 </div>
                 <p className="text-[10px] mt-1.5 font-bold text-amber-400">
-                  Ideal para controle individual e vendas
+                  Cadastro de aves, genealogia e vitrine
                 </p>
               </div>
 
@@ -1030,8 +1056,8 @@ export function Login() {
                 {[
                   'Cadastro completo de aves com fotos e anilhas',
                   'Genealogia e árvore genealógica de linhagens',
-                  'Vitrine digital pública para divulgar no WhatsApp',
-                  'Fichas técnicas completas para clientes',
+                  'Ficha completa da ave compartilhável',
+                  'Vitrine digital de exposição para divulgar no WhatsApp',
                   'Histórico sanitário e vacinas individuais',
                   'Backup automático e sincronização em nuvem',
                 ].map((item, i) => (
@@ -1074,9 +1100,9 @@ export function Login() {
               <ul className="space-y-2.5 my-auto">
                 {[
                   'Tudo do Plano Mensal Comum incluso',
-                  'Gestão financeira de vendas e faturamento',
-                  'Ficha detalhada da ave e recibos de venda',
-                  'Gestão de reprodução, casais e taxa de eclosão',
+                  'Gestão financeira completa de vendas das aves',
+                  'Controle de faturamento, recebimentos e pendências',
+                  'Recibos de venda e histórico de transações',
                   'Alertas de manejo sanitário, vacinação e trato',
                   'Exportação e relatórios profissionais em PDF',
                 ].map((item, i) => (
@@ -1121,7 +1147,7 @@ export function Login() {
                 {[
                   'Acesso total e irrestrito a todas as ferramentas',
                   'Aves, fotos, fichas técnicas e vitrine ilimitadas',
-                  'Lotes e Gestão de Ovos completos inclusos',
+                  'Gestão financeira completa de vendas inclusa',
                   'Parcelamento facilitado em até 12x no cartão',
                   'Economia de R$ 149,70 garantida no ano',
                   'Suporte prioritário VIP direto com o desenvolvedor',

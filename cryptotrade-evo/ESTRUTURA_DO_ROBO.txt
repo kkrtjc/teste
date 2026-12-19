@@ -1,0 +1,415 @@
+================================================================================
+          DOCUMENTAÇÃO TÉCNICA E ARQUITETURA COMPLETA DO SISTEMA
+                     ROBÔ DE TRADING CRIPTO (BINANCE FUTURES)
+================================================================================
+Data do Documento: 20/11/2026
+Ambiente: Python 3.13.5 (Windows / Linux compatível)
+Exchange Suportada: Binance (Futuros USDT-M e Spot via CCXT)
+Interface: FastAPI + Uvicorn + TradingView Lightweight Charts v4.1.1 (Vanilla JS/HTML5)
+Modo de Operação: Paper Trading (Simulação) e Live Trading (Execução Real na Binance)
+
+--------------------------------------------------------------------------------
+SUMÁRIO
+--------------------------------------------------------------------------------
+1. VISÃO GERAL DO PROJETO
+2. ARQUITETURA E ESTRUTURA DE ARQUIVOS
+3. CICLO DE VIDA E FLUXO DE EXECUÇÃO (BOT ENGINE)
+4. ANÁLISE DE MERCADO E PRICE ACTION (STRUCTURE & MTF)
+   4.1. Algoritmo de Identificação de Pivôs (Swings)
+   4.2. Classificação de Topos e Fundos (HH, HL, LH, LL)
+   4.3. Detecção de CHoCH (Change of Character) e BOS (Break of Structure)
+   4.4. Padrão Visual Solicitado: 📈 (Formação de Pivô de Alta no Fundo)
+   4.5. Multi-Timeframe (MTF: 1d, 4h, 1h, etc.) e Validação de Volume
+5. INDICADORES TÉCNICOS (INDICATORS.PY)
+   5.1. Médias Móveis Configuráveis (até 5 EMAs/SMAs)
+   5.2. Fibonacci de 3 Pontos (Pernada de Impulso A-B-C)
+   5.3. Bandas de Bollinger e ATR
+6. ESTRATÉGIA DE ENTRADA (CHECKLIST ENGINE - STRATEGY.PY)
+7. GESTÃO DE RISCO E EXECUÇÃO DE ORDENS (RISK_MANAGER.PY & EXCHANGE.PY)
+   7.1. Stop Loss, Take Profit e Risco/Retorno
+   7.2. Trailing Stop Dinâmico com Rastreio de Pico
+   7.3. Alavancagem e Alocação de Margem na Binance Futuros
+   7.4. Ajuste Manual em Tempo Real de Operações Abertas
+   7.5. Linha do Tempo de Decisões (Decision Timeline)
+8. BACKEND REST E COMUNICAÇÃO (WEB_APP.PY)
+9. FRONTEND E INTERFACE DO USUÁRIO (INDEX.HTML)
+10. ARMAZENAMENTO E PERSISTÊNCIA DE DADOS
+11. ARQUIVOS LEGADOS VS ARQUIVOS ATIVOS (GUIA DE LIMPEZA)
+12. PONTOS DE ATENÇÃO, LIMITAÇÕES ATUAIS E ROADMAP PARA O NOVO DESENVOLVEDOR
+
+================================================================================
+1. VISÃO GERAL DO PROJETO
+================================================================================
+Este sistema é uma plataforma completa e autônoma de análise técnica algorítmica,
+execução de ordens e monitoramento em tempo real para criptomoedas, desenhada
+com foco em Binance Futuros.
+
+Principais capacidades do sistema:
+- Leitura multi-tempo gráfico simultânea (ex: 1d, 4h, 1h para viés macro e 1m/3m/5m/15m para gatilho).
+- Algoritmo de Price Action puro: identificação matemática de topos e fundos ascendentes/descendentes,
+  rompimento de estrutura (BOS), mudança de caráter (CHoCH) e figuras de reversão ("📈").
+- Checklist modular de pré-requisitos antes de abrir qualquer posição: o operador escolhe
+  quais filtros deseja ligar (Estrutura, Médias, Volume, Fibonacci, Bollinger, Confirmação HTF).
+- Gestão de risco profissional: controle de alavancagem isolada/cruzada, stop loss, take profit,
+  trailing stop dinâmico e trailing stop manual editável com a posição em andamento.
+- Terminal Web responsivo completo: gráfico TradingView Lightweight Charts com atualização
+  em tempo real, histórico de posições fechadas, cards de MTF ao vivo, toggles visuais
+  e modal interativo de inicialização ("Wizard de Estratégia").
+
+================================================================================
+2. ARQUITETURA E ESTRUTURA DE ARQUIVOS
+================================================================================
+Diretório raiz do projeto:
+C:\Users\JOAO PAULO\.gemini\antigravity\scratch\crypto-trading-bot\
+
+├── .env                   # Chaves de API (BINANCE_API_KEY, BINANCE_SECRET), flags de rede
+├── .env.example           # Exemplo de configuração de variáveis de ambiente
+├── requirements.txt       # Dependências Python (ccxt, pandas, fastapi, uvicorn, python-dotenv, etc.)
+│
+├── structure.py           # [ATIVO] Algoritmo matemático de Swings, HH/HL/LH/LL, CHoCH, BOS e Padrão 📈
+├── analysis.py            # [ATIVO] Análise Multi-Timeframe unificada (Estrutura + Volume + Médias)
+├── indicators.py          # [ATIVO] Cálculos matemáticos: EMAs, SMAs, Bollinger, Fibonacci 3 pontos, ATR
+├── strategy.py            # [ATIVO] SmartStrategy: Checklist de entrada e validação dos critérios
+├── risk_manager.py        # [ATIVO] Trailing stop dinâmico, monitor de SL/TP, PnL e ajuste de posições
+├── exchange.py            # [ATIVO] Camada CCXT Binance: Futuros, Margem, Alavancagem e Ordens
+├── bot_engine.py          # [ATIVO] Orquestrador central: Thread de loop contínuo, cache e estado global
+├── web_app.py             # [ATIVO] Servidor FastAPI (Rotas REST: /api/state, /api/candles, /api/start...)
+├── index.html             # [ATIVO] Frontend SPA (Single Page Application) em Vanilla JS + Lightweight Charts
+│
+├── settings.json          # [CONFIG] Persistência das preferências do bot, checklist e timeframes
+├── trade_history.json     # [DADOS] Persistência do histórico de trades finalizados com PnL e motivo
+├── start_interface.bat    # Script de inicialização rápida para Windows
+│
+├── config.py              # [LEGADO/PARCIAL] Carregador de configurações antigas (usado na v1 de console)
+├── main.py                # [LEGADO] Versão inicial de terminal via console (não mais usada pelo Web App)
+└── backtest.py            # [LEGADO] Script de backtest da versão inicial de médias simples
+└── ESTRUTURA_DO_ROBO.txt  # Este documento técnico detalhado
+
+================================================================================
+3. CICLO DE VIDA E FLUXO DE EXECUÇÃO (BOT ENGINE)
+================================================================================
+O orquestrador principal reside em `bot_engine.py` (classe `BotEngine`).
+
+1. Inicialização:
+   - Lê `settings.json` para restaurar o estado persistido (ou aplica valores padrão).
+   - Instancia a `BinanceExchange` (modo Futuros com defaultType="future").
+   - Carrega o histórico de operações de `trade_history.json`.
+
+2. Loop de Execução (`_run_loop` rodando em background thread):
+   - Intervalo padrão: a cada 5 segundos (configurável em `loop_interval_sec`).
+   - Se o bot estiver no estado `running`:
+     a) Coleta o preço atual via ticker ou última vela fechada.
+     b) Se houver POSIÇÃO ABERTA:
+        - Executa `risk_manager.evaluate_position(current_price)`.
+        - Atualiza a máxima atingida pelo preço (para Trailing Stop dinâmico).
+        - Verifica se bateu Take Profit, Stop Loss ou Trailing Stop.
+        - Se acionado, fecha a posição (via simulação ou chamada real na Binance),
+          calcula o PnL final ($ e %), registra a operação em `trade_history.json`
+          e limpa a posição ativa.
+     c) Se NÃO houver posição aberta:
+        - Busca velas (OHLCV) do par no tempo gráfico de entrada (ex: 3m ou 1h).
+        - Executa a análise Multi-Timeframe (`analysis.py`) nos tempos superiores
+          (ex: 1d, 4h, 1h) com cache inteligente de 30 segundos para evitar Rate Limit.
+        - Passa o contexto completo para a `SmartStrategy` (`strategy.py`).
+        - Avalia o CHECKLIST DE ENTRADA configurado pelo usuário no Wizard.
+        - Se 100% dos requisitos marcados forem atendidos:
+          * Calcula o tamanho da posição com base na alavancagem e valor configurado.
+          * Registra os níveis de Stop Loss, Take Profit e Trailing Stop.
+          * Registra a "Foto de Decisão" (Decision Timeline): por que o bot abriu,
+            quais indicadores validaram, qual era a estrutura no momento.
+          * Dispara a ordem e marca a posição como ativa.
+
+================================================================================
+4. ANÁLISE DE MERCADO E PRICE ACTION (STRUCTURE & MTF)
+================================================================================
+Implementado nos módulos `structure.py` e `analysis.py`.
+
+4.1. Algoritmo de Identificação de Pivôs (Swings):
+- Função `find_swings(df, left_bars=3, right_bars=3)`.
+- Percorre o histórico de candles. Uma vela é um Swing High (topo) se sua máxima
+  for estritamente superior às N velas anteriores e N velas posteriores.
+- Uma vela é um Swing Low (fundo) se sua mínima for inferior às N velas vizinhas.
+- Aplica uma filtragem de alternância rigorosa (`_alternate`): o mercado nunca tem
+  dois topos seguidos sem um fundo intermediário, eliminando ruídos falsos.
+
+4.2. Classificação de Topos e Fundos:
+- Topo mais alto que o anterior = Higher High (HH).
+- Topo mais baixo que o anterior = Lower High (LH).
+- Fundo mais alto que o anterior = Higher Low (HL).
+- Fundo mais baixo que o anterior = Lower Low (LL).
+
+4.3. Detecção de CHoCH e BOS:
+- BOS (Break of Structure): Em tendência de alta, quando o candle rompe e fecha
+  acima do último HH. Em baixa, quando fecha abaixo do último LL.
+- CHoCH (Change of Character): Reversão de tendência. O mercado vinha fazendo
+  topos e fundos descendentes (LH/LL) e subitamente rompe para cima o último LH,
+  sinalizando a primeira quebra estrutural da tendência de baixa.
+
+4.4. Detecção da Figura 📈 ("FORMANDO_ALTA"):
+- Foi implementada uma detecção específica para a solicitação do usuário:
+  * O mercado vinha caindo (deixa um fundo LL).
+  * Em seguida, o mercado faz um fundo mais alto (HL).
+  * O preço atual começa a romper ou acabou de romper o topo intermediário anterior.
+  * O algoritmo classifica esse estado como `FORMANDO_ALTA` (ou `FORMANDO_BAIXA` no inverso),
+    permitindo antecipar o pivô de reversão clássico.
+
+4.5. Multi-Timeframe (MTF) e Análise de Volume:
+- No módulo `analysis.py`, o robô consulta múltiplos tempos simultâneos (ex: 1d, 4h, 1h).
+- Para cada tempo gráfico, calcula:
+  * Estrutura de Price Action (ALTA, BAIXA, LATERAL, CHOCH_ALTA, FORMANDO_ALTA).
+  * Volume: Compara o volume da vela com a média móvel de volume de 20 períodos.
+    Calcula a pressão compradora (% do candle que foi corpo verde e rejeição de pavio inferior).
+  * Médias Móveis: Verifica se o preço está acima ou abaixo das médias principais.
+  * Classificação de Força: "FORTE ALTA", "ALTA MODERADA", "BAIXA", etc.
+  * O usuário pode exigir alinhamento estrito (ex: só compra se o 1D e 4H forem de alta)
+    ou alinhamento flexível.
+
+================================================================================
+5. INDICADORES TÉCNICOS (INDICATORS.PY)
+================================================================================
+Todos os cálculos operam com Pandas DataFrames vetorizados de alta performance:
+
+5.1. Médias Móveis:
+- Suporta até 5 médias simultâneas totalmente configuráveis (período e tipo: EMA ou SMA).
+- Default padrão:
+  * MA 1: 9 períodos (EMA rápida)
+  * MA 2: 21 períodos (EMA intermediária)
+  * MA 3: 50 períodos (SMA clássica)
+  * MA 4: 100 períodos (SMA de suporte/resistência)
+  * MA 5: 200 períodos (SMA de tendência institucional)
+
+5.2. Fibonacci de 3 Pontos (Retração Baseada em Pivôs):
+- Função `calculate_three_point_fibonacci(df)`.
+- Rastreia os 3 últimos pivôs confirmados: Ponto A (início do movimento),
+  Ponto B (topo da pernada) e Ponto C (fundo corretivo).
+- Projeta os níveis matemáticos de retração e expansão:
+  * 0.0% (Início / Fundo C)
+  * 23.6%, 38.2%, 50.0% (Zona de Equilíbrio)
+  * 61.8% (Golden Pocket / Zona de Ouro de Fibonacci)
+  * 78.6% e 100.0% (Topo B)
+- Esses níveis são plotados em tempo real no gráfico do usuário como linhas pontilhadas.
+
+5.3. Bandas de Bollinger e ATR:
+- Bollinger Bands (20 períodos, 2 desvios padrão): calcula Banda Superior, Média e Inferior.
+- ATR (Average True Range de 14 períodos): mede a volatilidade real do ativo para calibrar
+  stops proporcionais caso o usuário opte por stop dinâmico por volatilidade.
+
+================================================================================
+6. ESTRATÉGIA DE ENTRADA (CHECKLIST ENGINE - STRATEGY.PY)
+================================================================================
+A `SmartStrategy` trabalha como um checklist de validação pré-operacional rigoroso.
+Antes de abrir uma ordem, ela analisa o dicionário de requisitos (`entry_requirements`):
+
+1. `require_structure` (Booleano):
+   - Exige que o padrão de estrutura selecionado esteja presente (`choch_only`, `bos_only`,
+     `choch_or_bos` ou `pattern_forming_alta` para a figurinha 📈).
+2. `require_ma_trend` (Booleano):
+   - Exige alinhamento das Médias Móveis (ex: Preço > EMA 9 > EMA 21 > SMA 200).
+3. `require_volume` (Booleano):
+   - Exige que o volume atual seja superior a N vezes a média (ex: `min_volume_ratio >= 1.0`
+     ou `1.5`) e com pressão compradora dominante (> 50%).
+4. `require_fib` (Booleano):
+   - Exige que o preço esteja na "Zona de Compra" do Fibonacci (ex: entre 38.2% e 61.8%).
+5. `require_bollinger` (Booleano):
+   - Exige toque na banda inferior com rejeição ou rompimento da média central.
+6. `require_htf` (Booleano):
+   - Exige confirmação dos tempos gráficos superiores (1D, 4H, 1H). Se `htf_strict` for true,
+     rejeita se qualquer um dos tempos estiver em baixa.
+
+Cada avaliação gera um status detalhado (`checklist` com itens `passed: True/False` e detalhes),
+permitindo ao operador ver no painel web exatamente o que está faltando para o robô entrar.
+
+================================================================================
+7. GESTÃO DE RISCO E EXECUÇÃO DE ORDENS
+================================================================================
+Implementado em `risk_manager.py` e `exchange.py`.
+
+7.1. Binance Futuros (USDT-M):
+- O módulo `exchange.py` conecta à Binance utilizando a biblioteca `ccxt` com:
+  `options: {'defaultType': 'future'}`
+- Executa chamadas nativas de futuros:
+  * `set_leverage(leverage, symbol)`: ajusta a alavancagem na conta da Binance (ex: 10x, 20x, 50x).
+  * `create_order(...)`: envia ordens a mercado ou limitadas de compra/venda.
+  * Suporta modo Simulação (Paper Trading) completo sem arriscar capital real.
+
+7.2. Stop Loss, Take Profit e Trailing Stop Dinâmico:
+- Ao abrir a operação, são calculados os preços-alvo com base nas configurações:
+  * Stop Loss fixo em % (ex: 1.0% do preço de entrada).
+  * Take Profit fixo em % (ex: 2.5% do preço de entrada).
+  * Trailing Stop:
+    - Ativação: Inicia o rastreio imediatamente ou após um lucro mínimo (ex: +0.5%).
+    - Distância: O stop segue o preço mantendo uma distância percentual do ponto mais alto (pico).
+    - Exemplo: Com trailing de 0.5%, se o preço subir 3.0% e depois recuar 0.5%,
+      a operação é encerrada garantindo 2.5% de lucro no bolso.
+
+7.3. Ajuste Manual em Tempo Real (`update_active_position_stops`):
+- O operador pode clicar no botão "⚙ Regular Posição" no painel a qualquer momento
+  enquanto uma operação estiver aberta.
+- Permite alterar dinamicamente:
+  * Preço de Stop Loss ($)
+  * Preço de Take Profit ($)
+  * Distância do Trailing Stop (%)
+  * Ativar/Desativar Trailing Stop
+
+7.4. Linha do Tempo de Decisões (`decision_timeline`):
+- Toda operação armazena um log imutável de eventos:
+  * Momento e preço de abertura.
+  * Indicadores e estrutura no momento do disparo.
+  * Picos de preço atingidos durante a operação.
+  * Ajustes manuais de stops feitos pelo usuário.
+  * Evento de fechamento (motivo: TAKE_PROFIT, STOP_LOSS, TRAILING_STOP ou MANUAL).
+
+================================================================================
+8. BACKEND REST E COMUNICAÇÃO (WEB_APP.PY)
+================================================================================
+Servidor assíncrono construído com FastAPI escutando em `0.0.0.0:8000`.
+Permite acesso tanto pela mesma máquina (`localhost:8000`) quanto pelo celular
+conectado na mesma rede Wi-Fi (ex: `http://192.168.1.2:8000`).
+
+Endpoints disponíveis:
+- `GET /`: Serve a interface gráfica (`index.html`).
+- `GET /api/state`: Retorna o estado completo em JSON (status do bot, preço atual,
+  posição aberta com PnL dinâmico, histórico de trades, checklist ao vivo, análise MTF).
+- `GET /api/candles?symbol=BTC/USDT&timeframe=1h&limit=150`: Retorna velas OHLCV formatadas
+  para o gráfico TradingView (com timestamp Unix em segundos).
+- `POST /api/start`: Inicia a execução do robô recebendo parâmetros (par, timeframe,
+  alavancagem, valor da posição, stop loss, take profit, trailing stop, checklist de entrada).
+- `POST /api/stop`: Pausa o robô (mantém a posição aberta se houver).
+- `POST /api/close-position`: Fecha imediatamente a posição aberta a mercado.
+- `POST /api/position/adjust`: Atualiza SL, TP e Trailing Stop da posição aberta.
+- `GET /api/settings`: Retorna as configurações salvas em `settings.json`.
+- `POST /api/settings`: Grava novas preferências em `settings.json`.
+- `POST /api/refresh`: Força uma atualização imediata do ciclo de análise.
+
+================================================================================
+9. FRONTEND E INTERFACE DO USUÁRIO (INDEX.HTML)
+================================================================================
+Construído em HTML5 puro, CSS moderno com tema Dark (estilo iOS/Fintech) e JavaScript puro.
+Biblioteca gráfica: `Lightweight Charts v4.1.1` (TradingView oficial via CDN).
+
+Recursos visuais:
+1. Gráfico Financeiro Interativo:
+   - Exibe 150 velas do tempo gráfico selecionado com scroll e zoom suaves.
+   - Camadas de Médias Móveis coloridas (EMA 9 amarela, EMA 21 ciano, SMA 50 roxa,
+     SMA 100 laranja, SMA 200 vermelha).
+   - Camada de Bandas de Bollinger (linhas pontilhadas superior e inferior).
+   - Camada de Retração Fibonacci com níveis 0.0%, 23.6%, 38.2%, 50.0%, 61.8%, 78.6%, 100.0%.
+   - Linhas de Execução da Posição Aberta:
+     * Linha azul sólida: Preço de Entrada com badge dinâmico de PnL ao vivo (ex: "+$12.50 (+2.5%)").
+     * Linha vermelha pontilhada: Nível do Stop Loss.
+     * Linha verde pontilhada: Nível do Take Profit.
+     * Linha laranja pontilhada: Nível do Trailing Stop ativo.
+
+2. Barra de Controle de Indicadores (Toggles Rápidos):
+   - Botões para ligar/desligar visualmente no gráfico: [Médias Móveis], [Fibonacci],
+     [Bollinger], [Posição Aberta].
+
+3. Seletor de Tempo Gráfico:
+   - Botões [1m] [3m] [5m] [15m] [1h] [4h] [1d] com recarregamento instantâneo do gráfico
+     e recálculo da visão analítica.
+
+4. Painel de Análise Multi-Timeframe (Cards MTF):
+   - Exibe cards em tempo real para 1 Diário, 4 Horas, 1 Hora e tempo de entrada.
+   - Mostra: Tendência Estrutural, Força do Volume (ratio vs média e % comprador) e Viés de Médias.
+
+5. Painel de Posição Ativa e Histórico:
+   - Card com data/hora de abertura, par, lado (LONG), alavancagem, preço de entrada,
+     preço atual, PnL líquido em tempo real e botão de ajuste fino de stops.
+   - Tabela de Histórico de Operações Fechadas: lista hora de abertura/fechamento,
+     par, duração, resultado financeiro com badges coloridos (verde para lucro, vermelho para loss)
+     e motivo de saída.
+
+6. Modal "Iniciar Robô" (Wizard Interativo de Estratégia):
+   - Abre ao clicar em "Iniciar Robô".
+   - Permite ao operador selecionar os requisitos da operação antes de rodar:
+     [x] Padrão de Estrutura (CHoCH / BOS / Formação de Alta 📈)
+     [x] Tendência de Médias Móveis
+     [x] Filtro de Volume Institucional (Volume > Média)
+     [x] Confirmação em Tempos Gráficos Maiores (1D, 4H, 1H)
+     [x] Retração de Fibonacci (Zona de Ouro)
+     [x] Bandas de Bollinger
+
+================================================================================
+10. ARMAZENAMENTO E PERSISTÊNCIA DE DADOS
+================================================================================
+- `settings.json`:
+  Salva a última configuração escolhida no Wizard (par, timeframe, checklist ativo,
+  alavancagem, porcentagem de stop loss, take profit e trailing stop).
+  Ao reiniciar o servidor, o robô volta com as preferências salvas intactas.
+
+- `trade_history.json`:
+  Array JSON contendo o histórico cumulativo de todos os trades realizados pelo bot.
+  Cada entrada contém: `id`, `symbol`, `side`, `leverage`, `entry_price`, `exit_price`,
+  `amount`, `cost`, `entry_time`, `exit_time`, `duration_minutes`, `pnl_usd`, `pnl_pct`,
+  `exit_reason`, `decision_timeline`.
+
+================================================================================
+11. ARQUIVOS LEGADOS VS ARQUIVOS ATIVOS (GUIA DE LIMPEZA)
+================================================================================
+Para o novo desenvolvedor que for assumir o projeto:
+
+ARQUIVOS PRINCIPAIS EM PRODUÇÃO (NÃO APAGAR):
+- `web_app.py`          -> Servidor da aplicação e rotas REST.
+- `index.html`          -> Frontend completo.
+- `bot_engine.py`       -> Mecanismo principal de loop e controle de estado.
+- `strategy.py`         -> Regras de entrada e checagem de checklist.
+- `structure.py`        -> Matemática de Price Action (CHoCH, BOS, pivôs, padrão 📈).
+- `analysis.py`         -> Análise multi-timeframe e volume.
+- `indicators.py`       -> Indicadores matemáticos.
+- `risk_manager.py`     -> Stop loss, take profit, trailing stop e PnL.
+- `exchange.py`         -> Integração com Binance Futuros e Spot via CCXT.
+- `settings.json` e `trade_history.json` -> Dados persistidos.
+
+ARQUIVOS LEGADOS (CRIADOS NA FASE INICIAL 1.0 ANTES DA INTERFACE WEB):
+- `main.py`:
+  Tentava rodar o robô diretamente no terminal via console. Contém importações
+  antigas (`from config import Config`, `from indicators import attach_all_indicators`).
+  Não é utilizado pela interface Web atual. Pode ser arquivado ou refatorado para
+  apenas instanciar a `bot_engine`.
+- `backtest.py`:
+  Script de simulação offline baseado numa estratégia simples de cruzamento de médias.
+  Precisa ser refatorado se o desenvolvedor quiser rodar backtest da nova `SmartStrategy`.
+- `config.py`:
+  Lia variáveis de ambiente de forma estática. O sistema atual lê configurações
+  dinâmicas via `settings.json` e `bot_engine.py`.
+
+================================================================================
+12. PONTOS DE ATENÇÃO, LIMITAÇÕES ATUAIS E ROADMAP PARA O NOVO DESENVOLVEDOR
+================================================================================
+O novo desenvolvedor deve prestar atenção especial nos seguintes itens:
+
+1. OPERAÇÕES DE SHORT (VENDA DESCOBERTA):
+   - Atualmente, a `SmartStrategy` e o `bot_engine` estão focados prioritariamente
+     em operações de COMPRA (LONG), com detecção de reversão de alta (CHoCH de alta,
+     BOS de alta e padrão de fundo ascendente 📈).
+   - O módulo `structure.py` já possui a lógica de `CHOCH_BAIXA` e `FORMANDO_BAIXA`,
+     mas a abertura de ordens `SELL / SHORT` em futuros com recompra no fundo ainda
+     precisa ser completamente habilitada na `SmartStrategy`.
+
+2. RECONEXÃO DE WEBSOCKET / STREAMING:
+   - Atualmente, a interface busca candles e estado via polling HTTP a cada 2-3 segundos.
+   - Para ambientes de altíssima frequência (scalping em 1m/30s), recomenda-se
+     implementar WebSocket nativo da Binance (`binance.watch_ohlcv` via `ccxt.pro`
+     ou WebSocket direto da Binance) transmitindo via FastAPI WebSockets para o front.
+
+3. RATE LIMIT DA BINANCE:
+   - A análise MTF consulta 3 ou 4 tempos gráficos a cada ciclo. Foi implementado
+     um cache em memória de 30 segundos em `compute_mtf` para não estourar o limite
+     de requisições da Binance (IP Ban / HTTP 429). Mantenha ou expanda esse cache.
+
+4. MODO LIVE VS PAPER TRADING:
+   - No arquivo `.env`, existe a chave `PAPER_TRADING=True`.
+   - Para operar com dinheiro real na Binance Futuros:
+     * Obtenha API Key e Secret na Binance habilitadas para "Enable Futures".
+     * Coloque no `.env`.
+     * Altere `PAPER_TRADING=False`.
+     * Verifique se a conta de Futuros possui margem em USDT transferida.
+
+5. VALIDAÇÃO DE ORDENS MÍNIMAS (MIN NOTIONAL):
+   - A Binance Futuros exige um valor nocional mínimo por ordem (geralmente $5 a $10 USDT).
+   - Certifique-se de que o cálculo `position_size_usd * leverage` respeite o valor
+     mínimo da Binance para o par correspondente.
+
+================================================================================
+FIM DO DOCUMENTO
+================================================================================

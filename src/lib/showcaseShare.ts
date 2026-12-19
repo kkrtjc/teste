@@ -1,7 +1,46 @@
 import localforage from 'localforage';
 import type { Bird } from './AppContext';
+import { parseBirdVitrine } from './AppContext';
 
 export const SHOWCASE_API_URL = 'https://mura-api.joaopaulojaguar.workers.dev/api/showcase';
+
+/**
+ * Sanitiza a ave removendo campos confidenciais (financeiro, comprador,
+ * motivo de baixa e envelopes internos [[VITRINE:...]]).
+ */
+export function sanitizeBirdForPublicShowcase(bird: Partial<Bird> | null | undefined): Partial<Bird> {
+  if (!bird) return {};
+
+  const cleanObs = parseBirdVitrine(bird.observacoes || '').cleanObservacoes.trim();
+
+  return {
+    id: bird.id || '',
+    anilha: bird.anilha || '',
+    nome: bird.nome || '',
+    sexo: bird.sexo || '',
+    raca: bird.raca || '',
+    baia: bird.baia || '',
+    status: bird.status || 'Disponível',
+    imagem: bird.imagem || (bird.imagens && bird.imagens[0]) || '',
+    imagens: bird.imagens && bird.imagens.length > 0 ? bird.imagens : (bird.imagem ? [bird.imagem] : []),
+    vacinas: bird.vacinas || '',
+    dataNascimento: bird.dataNascimento || '',
+    peso: bird.peso || '',
+    inVitrine: Boolean(bird.inVitrine),
+    vitrinePrice: bird.vitrinePrice || (bird.valorEstimado ? `R$ ${bird.valorEstimado}` : ''),
+    vitrineStatus: bird.vitrineStatus || 'Disponível',
+    paiId: bird.paiId || '',
+    maeId: bird.maeId || '',
+    isPaiExterno: bird.isPaiExterno,
+    isMaeExterno: bird.isMaeExterno,
+    paiNome: bird.paiNome || '',
+    maeNome: bird.maeNome || '',
+    paiAnilha: bird.paiAnilha || '',
+    maeAnilha: bird.maeAnilha || '',
+    // Mantém observações higienizadas sem envelope [[VITRINE:...]]
+    observacoes: cleanObs
+  };
+}
 
 export type PublicShowcaseData = {
   id: string;
@@ -28,14 +67,24 @@ export type PublicShowcaseData = {
 /**
  * Publica os dados da ficha da ave na API e guarda cópia local
  */
-/**
- * Publica os dados da ficha da ave na API e guarda cópia local
- */
 export async function publishShowcase(data: PublicShowcaseData): Promise<string> {
   const shareId = data.id || `ave-${Date.now()}`;
+
+  // Higieniza ave principal e aves da vitrine contra vazamento de dados internos
+  const sanitizedBird = sanitizeBirdForPublicShowcase(data.bird) as Bird;
+  const sanitizedPai = data.pai ? (sanitizeBirdForPublicShowcase(data.pai) as Bird) : null;
+  const sanitizedMae = data.mae ? (sanitizeBirdForPublicShowcase(data.mae) as Bird) : null;
+  const sanitizedVitrineBirds = (data.vitrineBirds || []).map(b =>
+    sanitizeBirdForPublicShowcase(b) as Partial<Bird> & { id: string; anilha: string }
+  );
+
   const payload: PublicShowcaseData = {
     ...data,
     id: shareId,
+    bird: sanitizedBird,
+    pai: sanitizedPai,
+    mae: sanitizedMae,
+    vitrineBirds: sanitizedVitrineBirds,
     createdAt: data.createdAt || new Date().toISOString()
   };
 

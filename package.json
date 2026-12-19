@@ -6,9 +6,12 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src --cache --cache-location node_modules/.cache/.eslintcache --quiet",
+    "validate": "tsc --noEmit && npm run lint && npx vitest run && npm run build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@sentry/react": "^10.75.0",
@@ -29,6 +32,7 @@
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "autoprefixer": "^10.5.0",
     "browserslist": "^4.29.0",
     "caniuse-lite": "^1.0.30001810",

@@ -86,6 +86,10 @@ export default defineConfig({
       }
     })
   ],
+  server: {
+    host: true,
+    port: 5173,
+  },
   base: '/',
   build: {
     chunkSizeWarningLimit: 600,

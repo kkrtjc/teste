@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef, useEffect } from 'react';
+import { useState, useMemo, useRef, useEffect, useDeferredValue } from 'react';
 import { 
   Store, Lock, Plus, Copy, Check, Share2, 
   Search, CheckCircle2
@@ -25,6 +25,7 @@ export function Vitrine() {
   const { triggerLight, triggerSuccess } = useHaptics();
 
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [filterMode, setFilterMode] = useState<'all' | 'inVitrine' | 'outVitrine'>('all');
   const [selectedBirdToShare, setSelectedBirdToShare] = useState<Bird | null>(null);
   const [copiedVitrine, setCopiedVitrine] = useState(false);
@@ -42,11 +43,12 @@ export function Vitrine() {
   }, [birds]);
 
   const filteredBirds = useMemo(() => {
+    const q = deferredSearchQuery.toLowerCase();
     return availableBirds.filter(b => {
       const matchSearch = 
-        b.anilha.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (b.nome && b.nome.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        b.raca.toLowerCase().includes(searchQuery.toLowerCase());
+        b.anilha.toLowerCase().includes(q) ||
+        (b.nome && b.nome.toLowerCase().includes(q)) ||
+        b.raca.toLowerCase().includes(q);
 
       if (!matchSearch) return false;
 
@@ -55,12 +57,12 @@ export function Vitrine() {
       if (filterMode === 'outVitrine') return !isInVitrine;
       return true;
     });
-  }, [availableBirds, vitrineConfig, searchQuery, filterMode]);
+  }, [availableBirds, vitrineConfig, deferredSearchQuery, filterMode]);
 
-  const PAGE_SIZE = 30;
+  const PAGE_SIZE = 20;
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [prevFilterKey, setPrevFilterKey] = useState('');
-  const currentFilterKey = `${searchQuery}:${filterMode}`;
+  const currentFilterKey = `${deferredSearchQuery}:${filterMode}`;
   if (prevFilterKey !== currentFilterKey) {
     setPrevFilterKey(currentFilterKey);
     setVisibleCount(PAGE_SIZE);

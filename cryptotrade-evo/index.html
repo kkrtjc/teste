@@ -1,0 +1,1637 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>CryptoBot Pro - Binance Futuros</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- TradingView Lightweight Charts (60 FPS, ultra fluido) -->
+  <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      background-color: #07090e;
+      -webkit-font-smoothing: antialiased;
+    }
+    .pulse-dot {
+      box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.6);
+      animation: pulse-green 2s infinite;
+    }
+    @keyframes pulse-green {
+      0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.6); }
+      70% { box-shadow: 0 0 0 6px rgba(34, 197, 94, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+    }
+    .glass-card {
+      background: rgba(15, 20, 31, 0.85);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .glass-button {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      transition: all 0.2s ease;
+    }
+    .glass-button:active {
+      transform: scale(0.97);
+      background: rgba(255, 255, 255, 0.09);
+    }
+  </style>
+</head>
+<body class="text-slate-100 min-h-screen pb-24 select-none">
+
+  <!-- TOP BAR -->
+  <header class="sticky top-0 z-40 bg-[#07090e]/95 backdrop-blur-md border-b border-white/5 px-4 py-3">
+    <div class="max-w-2xl mx-auto flex items-center justify-between">
+      <div class="flex items-center gap-2.5">
+        <div class="w-8 h-8 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 flex items-center justify-center text-sm font-black">
+          ⚡
+        </div>
+        <div>
+          <div class="flex items-center gap-1.5">
+            <span id="top-symbol" class="font-bold text-sm tracking-wide">BTC/USDT</span>
+            <span id="top-leverage" class="text-[10px] font-black text-amber-400 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20">10x</span>
+            <span id="top-timeframe" class="text-[10px] font-bold text-blue-400 bg-blue-500/10 px-1.5 py-0.5 rounded">15m</span>
+          </div>
+          <div class="text-[10px] text-slate-400 flex items-center gap-1">
+            <span id="status-dot" class="w-1.5 h-1.5 rounded-full bg-slate-500"></span>
+            <span id="status-text">Pausado</span>
+            <span class="text-slate-600">•</span>
+            <span id="top-market-mode" class="text-emerald-400">Binance Futuros (Demo)</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <button id="btn-toggle-bot" onclick="toggleBot()" class="px-4 py-1.5 rounded-full text-xs font-bold transition shadow-lg flex items-center gap-1.5 bg-emerald-600 text-white">
+          <i class="fa-solid fa-play text-[10px]"></i> Iniciar
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-2xl mx-auto px-3.5 mt-3 space-y-3">
+
+    <!-- 1. PREÇO, TIMEFRAMES E GRÁFICO COMPLETO COM INDICADORES DESENHADOS -->
+    <div class="glass-card rounded-2xl p-4">
+      
+      <!-- CABEÇALHO DO PREÇO -->
+      <div class="flex items-baseline justify-between mb-3">
+        <div>
+          <div class="flex items-baseline gap-2">
+            <span id="price-display" class="text-3xl font-black tracking-tight text-white">$0.00</span>
+            <span id="var-display" class="text-xs font-bold px-1.5 py-0.5 rounded bg-white/5 text-slate-400">0.00%</span>
+          </div>
+          <div class="text-[10px] text-slate-400 mt-0.5 flex items-center gap-2">
+            <span>Última leitura: <b id="last-update-time" class="text-slate-300">--:--:--</b></span>
+            <span>•</span>
+            <span class="text-amber-400 font-semibold" id="top-pos-value">Margem: $50</span>
+          </div>
+        </div>
+
+        <div class="text-right">
+          <span class="text-[10px] text-slate-400 block uppercase font-medium">Margem Disponível</span>
+          <span id="balance-display" class="text-sm font-bold text-emerald-400">$1,000.00</span>
+        </div>
+      </div>
+
+      <!-- SELETOR RÁPIDO DE TEMPO GRÁFICO (1m, 3m, 5m, 15m, 30m, 1h, 4h, 1d) -->
+      <div class="flex items-center justify-between pb-2 mb-2 border-b border-white/5 text-xs">
+        <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Timeframe:</span>
+        <div class="flex gap-1 overflow-x-auto py-0.5" id="tf-quick-selector">
+          <button type="button" onclick="changeTfFast('1m')" class="tf-q-btn px-2 py-0.5 rounded-md text-[11px] font-bold bg-white/5 text-slate-400 hover:text-white">1m</button>
+          <button type="button" onclick="changeTfFast('3m')" class="tf-q-btn px-2 py-0.5 rounded-md text-[11px] font-bold bg-white/5 text-slate-400 hover:text-white">3m</button>
+          <button type="button" onclick="changeTfFast('5m')" class="tf-q-btn px-2 py-0.5 rounded-md text-[11px] font-bold bg-white/5 text-slate-400 hover:text-white">5m</button>
+          <button type="button" onclick="changeTfFast('15m')" class="tf-q-btn px-2 py-0.5 rounded-md text-[11px] font-bold bg-blue-600 text-white">15m</button>
+          <button type="button" onclick="changeTfFast('30m')" class="tf-q-btn px-2 py-0.5 rounded-md text-[11px] font-bold bg-white/5 text-slate-400 hover:text-white">30m</button>
+          <button type="button" onclick="changeTfFast('1h')" class="tf-q-btn px-2 py-0.5 rounded-md text-[11px] font-bold bg-white/5 text-slate-400 hover:text-white">1h</button>
+          <button type="button" onclick="changeTfFast('4h')" class="tf-q-btn px-2 py-0.5 rounded-md text-[11px] font-bold bg-white/5 text-slate-400 hover:text-white">4h</button>
+          <button type="button" onclick="changeTfFast('1d')" class="tf-q-btn px-2 py-0.5 rounded-md text-[11px] font-bold bg-white/5 text-slate-400 hover:text-white">1d</button>
+        </div>
+      </div>
+
+      <!-- CONTROLES VISUAIS (TOGGLES DE INDICADORES NO GRÁFICO) -->
+      <div class="flex flex-wrap items-center justify-between gap-1.5 text-[10px] mb-2 p-1.5 rounded-xl bg-black/30 border border-white/5">
+        <span class="text-slate-400 font-bold uppercase tracking-wider pl-1">Exibir no Gráfico:</span>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button type="button" id="toggle-layer-mas" onclick="toggleChartLayer('mas')" class="px-2 py-0.5 rounded-lg border font-mono transition bg-blue-500/20 text-blue-300 border-blue-500/30">
+            ✓ Médias
+          </button>
+          <button type="button" id="toggle-layer-fib" onclick="toggleChartLayer('fib')" class="px-2 py-0.5 rounded-lg border font-mono transition bg-purple-500/20 text-purple-300 border-purple-500/30">
+            ✓ Fibonacci
+          </button>
+          <button type="button" id="toggle-layer-bb" onclick="toggleChartLayer('bb')" class="px-2 py-0.5 rounded-lg border font-mono transition bg-slate-500/20 text-slate-300 border-slate-500/30">
+            ✓ Bollinger
+          </button>
+          <button type="button" id="toggle-layer-pos" onclick="toggleChartLayer('pos')" class="px-2 py-0.5 rounded-lg border font-mono transition bg-emerald-500/20 text-emerald-300 border-emerald-500/30">
+            ✓ Operação (PnL)
+          </button>
+          <button type="button" id="toggle-layer-struct" onclick="toggleChartLayer('struct')" class="px-2 py-0.5 rounded-lg border font-mono transition bg-amber-500/20 text-amber-300 border-amber-500/30">
+            ✓ Estrutura
+          </button>
+        </div>
+      </div>
+
+      <!-- CONTAINER DO GRÁFICO EXPANDIDO (150 VELAS + INDICADORES) -->
+      <div class="relative w-full h-[230px] rounded-xl overflow-hidden bg-black/40 border border-white/5" id="chart-container">
+        <!-- Renderizado via Lightweight Charts -->
+      </div>
+    </div>
+
+    <!-- 2. MONITOR DE DECISÃO DO BOT & LEITURA EM TEMPO REAL -->
+    <div class="glass-card rounded-2xl p-4 border-l-4 border-l-blue-500 space-y-3">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-bold text-slate-300 flex items-center gap-1.5 uppercase tracking-wider">
+          <i class="fa-solid fa-brain text-blue-400"></i> Monitor de Decisão do Bot
+        </span>
+        <span id="trend-pill" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400">
+          Analisando...
+        </span>
+      </div>
+
+      <!-- MENSAGEM DO RACIOCÍNIO / O QUE ELE ENTENDEU -->
+      <div class="bg-black/30 p-2.5 rounded-xl border border-white/5">
+        <span class="text-[10px] uppercase font-bold text-slate-400 block mb-0.5">Diagnóstico da Estratégia</span>
+        <p id="bot-thought" class="text-xs text-slate-200 font-medium leading-relaxed">
+          Aguardando leitura de mercado...
+        </p>
+      </div>
+
+            <!-- LEITURA MULTI-TIMEFRAME (estrutura + médias + volume) -->
+      <div>
+        <span class="text-[10px] uppercase font-bold text-slate-400 block mb-1">
+          <i class="fa-solid fa-layer-group text-blue-400"></i> Leitura por Tempo Gráfico (estrutura + médias + volume)
+        </span>
+        <div id="mtf-container" class="space-y-1.5">
+          <div class="text-[11px] text-slate-500">Analisando tempos gráficos...</div>
+        </div>
+      </div>
+
+      <!-- CHECKLIST DE ENTRADA: O QUE O BOT PRECISA VER PARA COMPRAR -->
+      <div class="bg-black/30 p-2.5 rounded-xl border border-white/5">
+        <span class="text-[10px] uppercase font-bold text-slate-400 block mb-1.5">
+          <i class="fa-solid fa-list-check text-emerald-400"></i> Checklist de Entrada (requisitos escolhidos)
+        </span>
+        <div id="checklist-container" class="space-y-1.5">
+          <div class="text-[11px] text-slate-500">Aguardando leitura...</div>
+        </div>
+      </div>
+
+      <!-- CRASHÁ COM AS 5 MÉDIAS MÓVEIS CALCULADAS -->
+      <div>
+        <span class="text-[10px] uppercase font-bold text-slate-400 block mb-1">Médias Móveis vs Preço Atual</span>
+        <div id="mon-mas-container" class="flex flex-wrap gap-1.5">
+          <span class="text-[11px] text-slate-500">Calculando médias...</span>
+        </div>
+      </div>
+
+      <!-- FIBONACCI & BOLLINGER STATUS -->
+      <div class="grid grid-cols-2 gap-2 text-xs">
+        <div class="bg-black/20 p-2.5 rounded-xl border border-white/5">
+          <span class="text-[10px] uppercase font-bold text-purple-400 block">Fibonacci (3 Níveis)</span>
+          <div id="mon-fib-zone" class="text-[11px] font-semibold text-slate-200 truncate mt-0.5">Calculando...</div>
+          <div class="text-[10px] text-slate-400 mt-1 space-y-0.5">
+            <div>Nível 1 (38.2%): <b id="mon-fib-1" class="text-slate-300">$0</b></div>
+            <div>Nível 2 (50.0%): <b id="mon-fib-2" class="text-slate-300">$0</b></div>
+            <div>Nível 3 (61.8%): <b id="mon-fib-3" class="text-slate-300">$0</b></div>
+          </div>
+        </div>
+
+        <div class="bg-black/20 p-2.5 rounded-xl border border-white/5">
+          <span class="text-[10px] uppercase font-bold text-indigo-400 block">Bandas de Bollinger</span>
+          <div class="text-[10px] text-slate-400 mt-1 space-y-0.5">
+            <div>Superior: <b id="mon-bb-up" class="text-slate-300">$0</b></div>
+            <div>Média: <b id="mon-bb-mid" class="text-slate-300">$0</b></div>
+            <div>Inferior: <b id="mon-bb-low" class="text-slate-300">$0</b></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- CARD DETALHADO DA POSIÇÃO ATIVA COM TIMELINE E REGULAGEM AO VIVO -->
+      <div id="position-card" class="hidden mt-2 pt-3 border-t border-white/10 bg-gradient-to-r from-blue-900/30 via-blue-950/20 to-transparent -mx-4 -mb-4 p-3.5 rounded-b-2xl space-y-3">
+        
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-1.5">
+            <span class="w-2 h-2 rounded-full bg-emerald-400 pulse-dot"></span>
+            <span class="text-xs font-black uppercase tracking-wider text-blue-400">
+              LONG <span id="pos-lev-badge">10x</span> • <span id="pos-pair-badge">BTC/USDT</span>
+            </span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button onclick="openModal('modal-adjust-pos')" class="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 text-xs font-bold border border-indigo-500/30 transition flex items-center gap-1">
+              <i class="fa-solid fa-sliders text-[10px]"></i> Regular Stops
+            </button>
+            <button onclick="closePosition()" class="px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-400 text-xs font-bold border border-red-500/30 transition">
+              Fechar
+            </button>
+          </div>
+        </div>
+
+        <!-- DETALHES DE ENTRADA, HORA E DATA -->
+        <div class="bg-black/30 p-2.5 rounded-xl border border-white/5 space-y-1.5 text-xs">
+          <div class="flex justify-between items-center">
+            <span class="text-[10px] text-slate-400">Data e Hora de Abertura:</span>
+            <b id="pos-open-datetime" class="text-slate-200 font-mono text-[11px]">----/--/-- --:--:--</b>
+          </div>
+          <div class="flex justify-between items-center">
+            <span class="text-[10px] text-slate-400">Gatilho / Segmento Seguido:</span>
+            <span id="pos-entry-reason-badge" class="text-[10px] font-bold text-purple-300 bg-purple-500/10 px-1.5 py-0.5 rounded truncate max-w-[220px]">Rompimento</span>
+          </div>
+          <div class="flex justify-between items-center">
+            <span class="text-[10px] text-slate-400">Tendência no Momento:</span>
+            <span id="pos-entry-trend-badge" class="text-[10px] font-bold text-emerald-400">ALTA</span>
+          </div>
+        </div>
+
+        <!-- PREÇO, RESULTADO E MARGEM -->
+        <div class="grid grid-cols-2 gap-3 text-xs">
+          <div>
+            <span class="text-[10px] text-slate-400 block">Preço de Entrada</span>
+            <b id="pos-entry-price" class="text-white text-sm">$0.00</b>
+            <span class="text-[10px] text-slate-500 block">Margem: <span id="pos-margin-val">$50.00</span></span>
+          </div>
+          <div class="text-right">
+            <span class="text-[10px] text-slate-400 block">Resultado Alavancado</span>
+            <b id="pos-pnl-text" class="text-emerald-400 text-sm font-black">+0.00%</b>
+            <span class="text-[10px] text-slate-400 block" id="pos-pnl-usd-val">+$0.00</span>
+          </div>
+        </div>
+
+        <!-- STOPS ATUAIS -->
+        <div class="grid grid-cols-3 gap-1.5 text-[10px] bg-black/40 p-2 rounded-lg border border-white/5">
+          <div>
+            <span class="text-slate-400 block">Stop Loss</span>
+            <b id="pos-sl-val" class="text-red-400">$0.00</b>
+            <span id="pos-sl-pct-label" class="text-[9px] text-slate-500 block">-1.5%</span>
+          </div>
+          <div class="text-center">
+            <span class="text-slate-400 block">Take Profit</span>
+            <b id="pos-tp-val" class="text-emerald-400">$0.00</b>
+            <span id="pos-tp-pct-label" class="text-[9px] text-slate-500 block">+3.0%</span>
+          </div>
+          <div class="text-right">
+            <span class="text-slate-400 block">Trailing Stop</span>
+            <b id="pos-trail-val" class="text-indigo-400">Aguardando</b>
+            <span id="pos-trail-pct-label" class="text-[9px] text-slate-500 block">Ativação 1.5%</span>
+          </div>
+        </div>
+
+        <!-- LINHA DO TEMPO DE DECISÕES DA OPERAÇÃO (O QUE ELE DECIDIU ATÉ ENTÃO) -->
+        <div class="bg-black/40 p-2.5 rounded-xl border border-white/5">
+          <span class="text-[10px] uppercase font-bold text-slate-400 block mb-1 flex items-center gap-1">
+            <i class="fa-solid fa-list-check text-blue-400"></i> Decisões Tomadas nesta Operação:
+          </span>
+          <div id="pos-decision-timeline" class="space-y-1 font-mono text-[10px] max-h-24 overflow-y-auto pr-1">
+            <div class="text-slate-500">Nenhum evento registrado.</div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <!-- 3. HUB DE BOTÕES (MENU EM NÍVEIS) -->
+    <div class="grid grid-cols-2 gap-2.5">
+      <button onclick="openModal('modal-ma')" class="glass-button p-3.5 rounded-2xl flex items-center gap-3 text-left">
+        <div class="w-9 h-9 rounded-xl bg-indigo-500/15 text-indigo-400 flex items-center justify-center text-base">
+          <i class="fa-solid fa-chart-line"></i>
+        </div>
+        <div>
+          <div class="text-xs font-bold text-white">Médias Móveis</div>
+          <div class="text-[10px] text-slate-400">Configurar até 5</div>
+        </div>
+      </button>
+
+      <button onclick="openModal('modal-fib')" class="glass-button p-3.5 rounded-2xl flex items-center gap-3 text-left">
+        <div class="w-9 h-9 rounded-xl bg-purple-500/15 text-purple-400 flex items-center justify-center text-base">
+          <i class="fa-solid fa-bezier-curve"></i>
+        </div>
+        <div>
+          <div class="text-xs font-bold text-white">Fibonacci</div>
+          <div class="text-[10px] text-slate-400">3 Níveis e Bollinger</div>
+        </div>
+      </button>
+
+      <button onclick="openModal('modal-risk')" class="glass-button p-3.5 rounded-2xl flex items-center gap-3 text-left">
+        <div class="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center text-base">
+          <i class="fa-solid fa-shield-halved"></i>
+        </div>
+        <div>
+          <div class="text-xs font-bold text-white">Risco & Alavancagem</div>
+          <div class="text-[10px] text-slate-400">Valor, Alavancagem e Stops</div>
+        </div>
+      </button>
+
+      <button onclick="openModal('modal-market')" class="glass-button p-3.5 rounded-2xl flex items-center gap-3 text-left">
+        <div class="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center text-base">
+          <i class="fa-solid fa-sliders"></i>
+        </div>
+        <div>
+          <div class="text-xs font-bold text-white">Moeda & Futuros</div>
+          <div class="text-[10px] text-slate-400">Binance Futuros / Real</div>
+        </div>
+      </button>
+    </div>
+
+        <!-- BOTÃO: REQUISITOS DE ENTRADA -->
+    <button onclick="openStartWizard()" class="glass-button w-full p-3.5 rounded-2xl flex items-center gap-3 text-left">
+      <div class="w-9 h-9 rounded-xl bg-blue-500/15 text-blue-400 flex items-center justify-center text-base">
+        <i class="fa-solid fa-clipboard-check"></i>
+      </div>
+      <div>
+        <div class="text-xs font-bold text-white">Requisitos de Entrada</div>
+        <div class="text-[10px] text-slate-400">Estrutura, volume, indicadores e tempos gráficos que o bot exige</div>
+      </div>
+    </button>
+
+    <!-- 4. HISTÓRICO COMPLETO DE POSIÇÕES REALIZADAS -->
+    <div class="glass-card rounded-2xl p-4 space-y-3">
+      <div class="flex items-center justify-between pb-2 border-b border-white/5">
+        <h3 class="text-xs font-bold text-slate-200 uppercase tracking-wider flex items-center gap-2">
+          <i class="fa-solid fa-receipt text-emerald-400"></i> Histórico de Posições Finalizadas
+        </h3>
+        <span class="text-[10px] text-slate-400" id="hist-total-count">0 operações</span>
+      </div>
+
+      <!-- LISTA DE OPERAÇÕES COM DETALHES (HORA, PAR, LUCRO X PREJUÍZO, ALAVANCAGEM) -->
+      <div id="full-trade-history-container" class="space-y-2 max-h-72 overflow-y-auto text-xs pr-1">
+        <div class="text-center py-6 text-slate-500 text-[11px]">Nenhuma posição finalizada ainda.</div>
+      </div>
+    </div>
+
+    <!-- 5. CONSOLE DE LOGS RECENTES (COLLAPSIBLE) -->
+    <div class="glass-card rounded-2xl overflow-hidden">
+      <button onclick="toggleLogsView()" class="w-full px-4 py-3 flex items-center justify-between text-xs font-bold text-slate-300">
+        <span class="flex items-center gap-2">
+          <i class="fa-solid fa-terminal text-slate-400"></i> Logs do Sistema
+        </span>
+        <i id="logs-chevron" class="fa-solid fa-chevron-down text-slate-500 transition text-[10px]"></i>
+      </button>
+      <div id="logs-drawer" class="hidden px-4 pb-3 border-t border-white/5 space-y-1.5 font-mono text-[11px] max-h-48 overflow-y-auto">
+        <div class="text-slate-500">Nenhum evento registrado ainda.</div>
+      </div>
+    </div>
+
+  </main>
+
+  <!-- ================= MODAIS DE CONFIGURAÇÃO ================= -->
+
+  <!-- MODAL 1: MÉDIAS MÓVEIS -->
+  <div id="modal-ma" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="glass-card bg-[#0e131f] w-full max-w-lg rounded-t-3xl sm:rounded-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between pb-2 border-b border-white/10">
+        <div>
+          <h3 class="text-sm font-bold text-white flex items-center gap-2">
+            <i class="fa-solid fa-chart-line text-blue-400"></i> As 5 Médias Móveis
+          </h3>
+          <p class="text-[11px] text-slate-400">Ative, defina o tipo (EMA/SMA) e o período de cada uma.</p>
+        </div>
+        <button onclick="closeModal('modal-ma')" class="w-7 h-7 rounded-full bg-white/10 text-slate-300 flex items-center justify-center text-xs">✕</button>
+      </div>
+
+      <div class="space-y-2.5" id="ma-list-container">
+        <!-- Renderizado dinamicamente -->
+      </div>
+
+      <button onclick="saveAndClose('modal-ma')" class="w-full py-2.5 rounded-xl bg-blue-600 font-bold text-xs text-white shadow-lg active:scale-95 transition">
+        Aplicar Médias Móveis
+      </button>
+    </div>
+  </div>
+
+  <!-- MODAL 2: FIBONACCI & BOLLINGER -->
+  <div id="modal-fib" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="glass-card bg-[#0e131f] w-full max-w-lg rounded-t-3xl sm:rounded-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between pb-2 border-b border-white/10">
+        <div>
+          <h3 class="text-sm font-bold text-white flex items-center gap-2">
+            <i class="fa-solid fa-bezier-curve text-purple-400"></i> Fibonacci & Bollinger
+          </h3>
+          <p class="text-[11px] text-slate-400">Configure os 3 níveis de Fibonacci e o período das Bandas.</p>
+        </div>
+        <button onclick="closeModal('modal-fib')" class="w-7 h-7 rounded-full bg-white/10 text-slate-300 flex items-center justify-center text-xs">✕</button>
+      </div>
+
+      <div class="grid grid-cols-3 gap-2">
+        <div class="bg-black/30 p-2.5 rounded-xl border border-white/5">
+          <label class="block text-[10px] text-purple-300 font-semibold mb-1">Nível 1 (0.382)</label>
+          <input type="number" step="0.001" id="m-fib-1" class="w-full bg-white/5 border border-white/10 rounded-lg p-2 text-xs font-bold text-white" value="0.382">
+          <span class="text-[9px] text-slate-500">38.2%</span>
+        </div>
+        <div class="bg-black/30 p-2.5 rounded-xl border border-white/5">
+          <label class="block text-[10px] text-purple-300 font-semibold mb-1">Nível 2 (0.500)</label>
+          <input type="number" step="0.001" id="m-fib-2" class="w-full bg-white/5 border border-white/10 rounded-lg p-2 text-xs font-bold text-white" value="0.500">
+          <span class="text-[9px] text-slate-500">50.0%</span>
+        </div>
+        <div class="bg-black/30 p-2.5 rounded-xl border border-white/5">
+          <label class="block text-[10px] text-purple-300 font-semibold mb-1">Nível 3 (0.618)</label>
+          <input type="number" step="0.001" id="m-fib-3" class="w-full bg-white/5 border border-white/10 rounded-lg p-2 text-xs font-bold text-white" value="0.618">
+          <span class="text-[9px] text-slate-500">61.8%</span>
+        </div>
+      </div>
+
+      <div class="bg-black/30 p-3 rounded-xl border border-white/5 space-y-2">
+        <div class="flex items-center justify-between">
+          <label class="text-xs font-semibold text-slate-300">Velas para Topo/Fundo</label>
+          <input type="number" id="m-fib-lookback" class="w-20 bg-white/5 border border-white/10 rounded p-1 text-xs text-right font-bold text-white" value="80">
+        </div>
+      </div>
+
+      <div class="bg-black/30 p-3 rounded-xl border border-white/5 space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold text-slate-300">Bandas de Bollinger</span>
+          <input type="checkbox" id="m-bb-enabled" class="rounded bg-white/5 border-white/10 text-purple-500" checked>
+        </div>
+        <div class="grid grid-cols-2 gap-2 text-xs">
+          <div>
+            <span class="text-[10px] text-slate-400">Período</span>
+            <input type="number" id="m-bb-period" class="w-full bg-white/5 border border-white/10 rounded p-1.5 text-xs text-white" value="20">
+          </div>
+          <div>
+            <span class="text-[10px] text-slate-400">Desvio Padrão</span>
+            <input type="number" step="0.1" id="m-bb-std" class="w-full bg-white/5 border border-white/10 rounded p-1.5 text-xs text-white" value="2.0">
+          </div>
+        </div>
+      </div>
+
+      <button onclick="saveAndClose('modal-fib')" class="w-full py-2.5 rounded-xl bg-purple-600 font-bold text-xs text-white shadow-lg active:scale-95 transition">
+        Salvar Fibonacci & Bollinger
+      </button>
+    </div>
+  </div>
+
+  <!-- MODAL 3: RISCO & ALAVANCAGEM (BINANCE FUTUROS) -->
+  <div id="modal-risk" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="glass-card bg-[#0e131f] w-full max-w-lg rounded-t-3xl sm:rounded-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between pb-2 border-b border-white/10">
+        <div>
+          <h3 class="text-sm font-bold text-white flex items-center gap-2">
+            <i class="fa-solid fa-shield-halved text-emerald-400"></i> Risco & Alavancagem (Futuros)
+          </h3>
+          <p class="text-[11px] text-slate-400">Controle a margem por posição, alavancagem e limites de saída.</p>
+        </div>
+        <button onclick="closeModal('modal-risk')" class="w-7 h-7 rounded-full bg-white/10 text-slate-300 flex items-center justify-center text-xs">✕</button>
+      </div>
+
+      <div class="space-y-3">
+        <!-- MARGEM EM USD & ALAVANCAGEM -->
+        <div class="grid grid-cols-2 gap-3">
+          <div class="bg-black/30 p-3 rounded-xl border border-white/5">
+            <label class="block text-[11px] text-slate-400 font-semibold mb-1">Margem por Trade (USD)</label>
+            <input type="number" id="m-pos-size" class="w-full bg-white/5 border border-white/10 rounded-lg p-2 text-sm font-black text-emerald-400" value="50.0">
+            <span class="text-[10px] text-slate-500">Valor alocado da carteira</span>
+          </div>
+
+          <div class="bg-amber-500/10 p-3 rounded-xl border border-amber-500/20">
+            <label class="block text-[11px] text-amber-300 font-bold mb-1">Alavancagem (Futuros)</label>
+            <select id="m-leverage" class="w-full bg-white/5 border border-amber-500/30 rounded-lg p-2 text-sm font-black text-amber-300">
+              <option value="1">1x (Sem alavancagem)</option>
+              <option value="2">2x</option>
+              <option value="5">5x</option>
+              <option value="10" selected>10x (Padrão)</option>
+              <option value="20">20x</option>
+              <option value="50">50x</option>
+            </select>
+            <span class="text-[10px] text-slate-400">Poder de compra multiplicado</span>
+          </div>
+        </div>
+
+        <!-- STOP LOSS E TAKE PROFIT -->
+        <div class="grid grid-cols-2 gap-2.5">
+          <div class="bg-red-500/10 p-3 rounded-xl border border-red-500/20">
+            <label class="block text-[11px] text-red-300 font-bold mb-1">Stop Loss (% preço)</label>
+            <input type="number" step="0.1" id="m-stop-loss" class="w-full bg-white/5 border border-red-500/30 rounded p-1.5 text-xs font-bold text-red-200" value="1.5">
+          </div>
+          <div class="bg-emerald-500/10 p-3 rounded-xl border border-emerald-500/20">
+            <label class="block text-[11px] text-emerald-300 font-bold mb-1">Take Profit (% preço)</label>
+            <input type="number" step="0.1" id="m-take-profit" class="w-full bg-white/5 border border-emerald-500/30 rounded p-1.5 text-xs font-bold text-emerald-200" value="3.0">
+          </div>
+        </div>
+
+        <!-- TRAILING STOP -->
+        <div class="bg-black/30 p-3 rounded-xl border border-white/5 space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-bold text-indigo-300">Trailing Stop Dinâmico</span>
+            <input type="checkbox" id="m-trailing-enabled" class="rounded bg-white/5 border-white/10 text-indigo-500" checked>
+          </div>
+          <div class="grid grid-cols-2 gap-2 text-xs pt-1">
+            <div>
+              <span class="text-[10px] text-slate-400">Ativar após ganho de (%):</span>
+              <input type="number" step="0.1" id="m-trailing-act" class="w-full bg-white/5 border border-white/10 rounded p-1.5 text-xs text-white" value="1.5">
+            </div>
+            <div>
+              <span class="text-[10px] text-slate-400">Recuo tolerado (%):</span>
+              <input type="number" step="0.1" id="m-trailing-call" class="w-full bg-white/5 border border-white/10 rounded p-1.5 text-xs text-white" value="0.7">
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <button onclick="saveAndClose('modal-risk')" class="w-full py-2.5 rounded-xl bg-emerald-600 font-bold text-xs text-white shadow-lg active:scale-95 transition">
+        Salvar Risco & Alavancagem
+      </button>
+    </div>
+  </div>
+
+  <!-- MODAL 4: MOEDA & BINANCE FUTUROS -->
+  <div id="modal-market" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="glass-card bg-[#0e131f] w-full max-w-lg rounded-t-3xl sm:rounded-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between pb-2 border-b border-white/10">
+        <div>
+          <h3 class="text-sm font-bold text-white flex items-center gap-2">
+            <i class="fa-solid fa-sliders text-amber-400"></i> Moeda & Binance Futuros
+          </h3>
+          <p class="text-[11px] text-slate-400">Selecione o par ou ative a sua conta real da Binance.</p>
+        </div>
+        <button onclick="closeModal('modal-market')" class="w-7 h-7 rounded-full bg-white/10 text-slate-300 flex items-center justify-center text-xs">✕</button>
+      </div>
+
+      <div class="space-y-3">
+        <div>
+          <label class="block text-[11px] text-slate-300 font-semibold mb-1">Par Futuros (Ex: BTC/USDT)</label>
+          <input type="text" id="m-symbol" class="w-full bg-white/5 border border-white/10 rounded-xl p-2.5 text-sm font-bold text-white uppercase font-mono" value="BTC/USDT">
+          <div class="flex gap-1.5 mt-2">
+            <button type="button" onclick="setSymbol('BTC/USDT')" class="text-[10px] px-2 py-1 bg-white/5 rounded-md text-slate-300 hover:text-white">BTC/USDT</button>
+            <button type="button" onclick="setSymbol('ETH/USDT')" class="text-[10px] px-2 py-1 bg-white/5 rounded-md text-slate-300 hover:text-white">ETH/USDT</button>
+            <button type="button" onclick="setSymbol('SOL/USDT')" class="text-[10px] px-2 py-1 bg-white/5 rounded-md text-slate-300 hover:text-white">SOL/USDT</button>
+            <button type="button" onclick="setSymbol('BNB/USDT')" class="text-[10px] px-2 py-1 bg-white/5 rounded-md text-slate-300 hover:text-white">BNB/USDT</button>
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-[11px] text-slate-300 font-semibold mb-1">Modo de Operação</label>
+          <select id="m-mode" class="w-full bg-white/5 border border-white/10 rounded-xl p-2.5 text-xs font-bold text-white" onchange="toggleApiInputs()">
+            <option value="paper">Simulação (Paper Trading - Seguro)</option>
+            <option value="real">Real (Binance Futuros API)</option>
+          </select>
+        </div>
+
+        <div id="m-api-box" class="hidden space-y-2 pt-2 border-t border-white/10">
+          <div>
+            <label class="block text-[10px] text-slate-400">Binance API Key</label>
+            <input type="password" id="m-api-key" class="w-full bg-white/5 border border-white/10 rounded p-2 text-xs text-white">
+          </div>
+          <div>
+            <label class="block text-[10px] text-slate-400">Binance API Secret</label>
+            <input type="password" id="m-api-secret" class="w-full bg-white/5 border border-white/10 rounded p-2 text-xs text-white">
+          </div>
+        </div>
+      </div>
+
+      <button onclick="saveAndClose('modal-market')" class="w-full py-2.5 rounded-xl bg-amber-600 font-bold text-xs text-white shadow-lg active:scale-95 transition">
+        Salvar Configurações
+      </button>
+    </div>
+  </div>
+
+  <!-- MODAL 5: REGULAR STOPS DA OPERAÇÃO ABERTA EM ANDAMENTO -->
+  <div id="modal-adjust-pos" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="glass-card bg-[#0e131f] w-full max-w-lg rounded-t-3xl sm:rounded-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto border border-blue-500/30">
+      <div class="flex items-center justify-between pb-2 border-b border-white/10">
+        <div>
+          <h3 class="text-sm font-bold text-white flex items-center gap-2">
+            <i class="fa-solid fa-sliders text-blue-400"></i> Regular Posição em Andamento
+          </h3>
+          <p class="text-[11px] text-slate-400">Ajuste os alvos desta operação sem precisar fechá-la.</p>
+        </div>
+        <button onclick="closeModal('modal-adjust-pos')" class="w-7 h-7 rounded-full bg-white/10 text-slate-300 flex items-center justify-center text-xs">✕</button>
+      </div>
+
+      <div class="space-y-3">
+        <!-- STOP LOSS & TAKE PROFIT -->
+        <div class="grid grid-cols-2 gap-2.5">
+          <div class="bg-red-500/10 p-3 rounded-xl border border-red-500/20">
+            <label class="block text-[11px] text-red-300 font-bold mb-1">Novo Stop Loss (%)</label>
+            <input type="number" step="0.1" id="adj-sl-pct" class="w-full bg-white/5 border border-red-500/30 rounded p-1.5 text-xs font-bold text-red-200" value="1.5">
+            <span class="text-[9px] text-slate-400 block mt-1" id="adj-sl-calc-price">Preço: $0.00</span>
+          </div>
+
+          <div class="bg-emerald-500/10 p-3 rounded-xl border border-emerald-500/20">
+            <label class="block text-[11px] text-emerald-300 font-bold mb-1">Novo Take Profit (%)</label>
+            <input type="number" step="0.1" id="adj-tp-pct" class="w-full bg-white/5 border border-emerald-500/30 rounded p-1.5 text-xs font-bold text-emerald-200" value="3.0">
+            <span class="text-[9px] text-slate-400 block mt-1" id="adj-tp-calc-price">Preço: $0.00</span>
+          </div>
+        </div>
+
+        <!-- TRAILING STOP -->
+        <div class="bg-black/30 p-3 rounded-xl border border-white/5 space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-bold text-indigo-300">Trailing Stop para esta Operação</span>
+            <input type="checkbox" id="adj-trail-enabled" class="rounded bg-white/5 border-white/10 text-indigo-500" checked>
+          </div>
+          <div class="grid grid-cols-2 gap-2 text-xs pt-1">
+            <div>
+              <span class="text-[10px] text-slate-400">Ativar após ganho de (%):</span>
+              <input type="number" step="0.1" id="adj-trail-act" class="w-full bg-white/5 border border-white/10 rounded p-1.5 text-xs text-white" value="1.5">
+            </div>
+            <div>
+              <span class="text-[10px] text-slate-400">Recuo tolerado (%):</span>
+              <input type="number" step="0.1" id="adj-trail-call" class="w-full bg-white/5 border border-white/10 rounded p-1.5 text-xs text-white" value="0.7">
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <button onclick="applyPositionAdjustments()" class="w-full py-2.5 rounded-xl bg-blue-600 font-bold text-xs text-white shadow-lg active:scale-95 transition">
+        Confirmar Novos Stops da Operação
+      </button>
+    </div>
+  </div>
+
+    <!-- MODAL 6: ASSISTENTE DE REQUISITOS (abre ao clicar em Iniciar) -->
+  <div id="modal-start" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="glass-card bg-[#0e131f] w-full max-w-lg rounded-t-3xl sm:rounded-2xl p-5 space-y-3 max-h-[92vh] overflow-y-auto border border-blue-500/30">
+      <div class="flex items-center justify-between pb-2 border-b border-white/10">
+        <div>
+          <h3 class="text-sm font-bold text-white flex items-center gap-2">
+            <i class="fa-solid fa-clipboard-check text-blue-400"></i> O que o bot precisa ver para entrar?
+          </h3>
+          <p class="text-[11px] text-slate-400">Entrada no gráfico de <b id="start-entry-tf" class="text-blue-300">15m</b>. O bot só compra quando TUDO que você marcar estiver confirmado.</p>
+        </div>
+        <button onclick="closeModal('modal-start')" class="w-7 h-7 rounded-full bg-white/10 text-slate-300 flex items-center justify-center text-xs">✕</button>
+      </div>
+
+      <!-- ESTRUTURA -->
+      <div class="bg-black/30 p-3 rounded-xl border border-amber-500/20 space-y-2">
+        <label class="flex items-start gap-2 cursor-pointer">
+          <input type="checkbox" id="req-structure" class="mt-0.5 rounded bg-white/5 border-white/10">
+          <span>
+            <b class="text-xs text-amber-300">Rompimento de estrutura (gatilho)</b>
+            <span class="block text-[10px] text-slate-400 leading-snug">Mercado em queda → fundo → fundo mais alto → rompe o último topo da queda (CHoCH). Também aceita BOS em tendência de alta.</span>
+          </span>
+        </label>
+        <select id="req-structure-pattern" class="w-full bg-white/5 border border-white/10 rounded-lg p-1.5 text-xs text-white">
+          <option value="choch_or_bos">Aceitar reversão (CHoCH) e continuação (BOS)</option>
+          <option value="choch_only">Somente reversão de baixa para alta (CHoCH)</option>
+        </select>
+      </div>
+
+      <!-- INDICADORES -->
+      <div class="bg-black/30 p-3 rounded-xl border border-white/5 space-y-2 text-xs">
+        <label class="flex items-center gap-2 cursor-pointer"><input type="checkbox" id="req-ma" class="rounded bg-white/5 border-white/10"> <span>Médias móveis do gráfico atual em <b>ALTA</b></span></label>
+        <div class="flex items-center justify-between gap-2">
+          <label class="flex items-center gap-2 cursor-pointer"><input type="checkbox" id="req-volume" class="rounded bg-white/5 border-white/10"> <span>Volume confirmando (≥ X vezes a média)</span></label>
+          <input type="number" step="0.1" id="req-volume-ratio" class="w-16 bg-white/5 border border-white/10 rounded p-1 text-xs text-center text-white" value="1.0">
+        </div>
+        <div class="flex items-center justify-between gap-2">
+          <label class="flex items-center gap-2 cursor-pointer"><input type="checkbox" id="req-fib" class="rounded bg-white/5 border-white/10"> <span>Preço acima do nível de Fibonacci</span></label>
+          <select id="req-fib-level" class="bg-white/5 border border-white/10 rounded p-1 text-xs text-white">
+            <option value="1">Nível 1</option><option value="2">Nível 2</option><option value="3">Nível 3</option>
+          </select>
+        </div>
+        <label class="flex items-center gap-2 cursor-pointer"><input type="checkbox" id="req-bb" class="rounded bg-white/5 border-white/10"> <span>Preço acima da média das Bandas de Bollinger</span></label>
+      </div>
+
+      <!-- TEMPOS MAIORES -->
+      <div class="bg-black/30 p-3 rounded-xl border border-white/5 space-y-2">
+        <span class="text-[10px] uppercase font-bold text-slate-400 block">Tempos gráficos que o bot vai ler (estrutura + médias + volume)</span>
+        <div class="flex flex-wrap gap-2 text-xs">
+          <label class="flex items-center gap-1 px-2 py-1 rounded-lg bg-white/5 cursor-pointer"><input type="checkbox" class="mtf-chk" value="1d"> 1d</label>
+          <label class="flex items-center gap-1 px-2 py-1 rounded-lg bg-white/5 cursor-pointer"><input type="checkbox" class="mtf-chk" value="4h"> 4h</label>
+          <label class="flex items-center gap-1 px-2 py-1 rounded-lg bg-white/5 cursor-pointer"><input type="checkbox" class="mtf-chk" value="1h"> 1h</label>
+          <label class="flex items-center gap-1 px-2 py-1 rounded-lg bg-white/5 cursor-pointer"><input type="checkbox" class="mtf-chk" value="15m"> 15m</label>
+          <label class="flex items-center gap-1 px-2 py-1 rounded-lg bg-white/5 cursor-pointer"><input type="checkbox" class="mtf-chk" value="5m"> 5m</label>
+        </div>
+        <label class="flex items-center gap-2 cursor-pointer text-xs"><input type="checkbox" id="req-htf" class="rounded bg-white/5 border-white/10"> <span>Exigir alinhamento dos tempos marcados (exceto o do gráfico)</span></label>
+        <label class="flex items-center gap-2 cursor-pointer text-[11px] text-slate-400 pl-5"><input type="checkbox" id="req-htf-strict" class="rounded bg-white/5 border-white/10"> <span>Estrito: exigir ALTA (desmarcado = só não pode estar em BAIXA)</span></label>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <button onclick="saveRequirements(false)" class="py-2.5 rounded-xl bg-white/10 font-bold text-xs text-white active:scale-95 transition">Só salvar</button>
+        <button onclick="saveRequirements(true)" class="py-2.5 rounded-xl bg-emerald-600 font-bold text-xs text-white shadow-lg active:scale-95 transition">Salvar e Iniciar Robô</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST -->
+  <div id="toast" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 bg-blue-600 text-white px-4 py-2 rounded-full shadow-2xl text-xs font-bold flex items-center gap-2 opacity-0 pointer-events-none transition duration-300">
+    <span id="toast-text">Atualizado!</span>
+  </div>
+
+  <script>
+    // Camadas visuais do gráfico (Toggles)
+    let visibleLayers = {
+      mas: true,
+      fib: true,
+      bb: true,
+      pos: true,
+      struct: true
+    };
+
+    function toggleChartLayer(layer) {
+      visibleLayers[layer] = !visibleLayers[layer];
+      const btn = document.getElementById(`toggle-layer-${layer}`);
+      const isVis = visibleLayers[layer];
+
+      if (btn) {
+        if (isVis) {
+          btn.className = layer === 'mas' ? 'px-2 py-0.5 rounded-lg border font-mono transition bg-blue-500/20 text-blue-300 border-blue-500/30' :
+                          layer === 'fib' ? 'px-2 py-0.5 rounded-lg border font-mono transition bg-purple-500/20 text-purple-300 border-purple-500/30' :
+                          layer === 'bb' ? 'px-2 py-0.5 rounded-lg border font-mono transition bg-slate-500/20 text-slate-300 border-slate-500/30' :
+                          'px-2 py-0.5 rounded-lg border font-mono transition bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
+          btn.innerText = `✓ ${btn.innerText.replace('✓ ', '').replace('✕ ', '')}`;
+        } else {
+          btn.className = 'px-2 py-0.5 rounded-lg border font-mono transition bg-white/5 text-slate-500 border-white/5';
+          btn.innerText = `✕ ${btn.innerText.replace('✓ ', '').replace('✕ ', '')}`;
+        }
+      }
+
+      // Aplica visibilidade no gráfico
+      if (layer === 'mas') {
+        for (let i = 1; i <= 5; i++) {
+          if (maLineSeries[`ma_${i}`]) {
+            maLineSeries[`ma_${i}`].applyOptions({ visible: isVis });
+          }
+        }
+      } else if (layer === 'bb') {
+        if (bbUpperSeries) bbUpperSeries.applyOptions({ visible: isVis });
+        if (bbMiddleSeries) bbMiddleSeries.applyOptions({ visible: isVis });
+        if (bbLowerSeries) bbLowerSeries.applyOptions({ visible: isVis });
+      } else if (layer === 'fib') {
+        Object.keys(fibPriceLines).forEach(k => {
+          if (fibPriceLines[k]) {
+            candleSeries.removePriceLine(fibPriceLines[k]);
+            fibPriceLines[k] = null;
+          }
+        });
+        if (isVis && lastCachedFib) updateFibChartLines(lastCachedFib);
+      } else if (layer === 'struct') {
+        applyStructure(lastStruct);
+      } else if (layer === 'pos') {
+        if (!isVis) {
+          if (entryPriceLine) { candleSeries.removePriceLine(entryPriceLine); entryPriceLine = null; }
+          if (slPriceLine) { candleSeries.removePriceLine(slPriceLine); slPriceLine = null; }
+          if (tpPriceLine) { candleSeries.removePriceLine(tpPriceLine); tpPriceLine = null; }
+        } else if (lastCachedPos) {
+          updateChartPositionLines(lastCachedPos);
+        }
+      }
+    }
+
+    let lastCachedFib = null;
+    let lastCachedPos = null;
+    let isRunning = false;
+    let selectedTimeframe = '15m';
+
+    // GRÁFICO LIGHTWEIGHT (60 FPS, ULTRA FLUIDO COM INDICADORES DESENHADOS)
+    let chart = null;
+    let candleSeries = null;
+    let maLineSeries = {};
+    let bbUpperSeries = null;
+    let bbMiddleSeries = null;
+    let bbLowerSeries = null;
+    let lastCandle = null;
+
+    // Linhas de Posição
+    let entryPriceLine = null;
+    let slPriceLine = null;
+    let tpPriceLine = null;
+
+    // Linhas de Fibonacci no Gráfico
+    let fibPriceLines = {
+      high: null,
+      level_3: null,
+      level_2: null,
+      level_1: null,
+      low: null
+    };
+
+    const MA_COLORS = ['#3b82f6', '#f59e0b', '#a855f7', '#ec4899', '#06b6d4'];
+
+    function initChart() {
+      const container = document.getElementById('chart-container');
+      container.innerHTML = '';
+
+      chart = LightweightCharts.createChart(container, {
+        width: container.clientWidth,
+        height: 230,
+        layout: {
+          background: { color: 'transparent' },
+          textColor: '#64748b',
+          fontSize: 10
+        },
+        grid: {
+          vertLines: { color: 'rgba(255, 255, 255, 0.03)' },
+          horzLines: { color: 'rgba(255, 255, 255, 0.03)' }
+        },
+        crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+        rightPriceScale: {
+          borderVisible: false,
+          scaleMargins: { top: 0.08, bottom: 0.08 }
+        },
+        timeScale: {
+          borderVisible: false,
+          timeVisible: true,
+          secondsVisible: false
+        }
+      });
+
+      // Série de Candles
+      candleSeries = chart.addCandlestickSeries({
+        upColor: '#10b981',
+        downColor: '#ef4444',
+        borderUpColor: '#10b981',
+        borderDownColor: '#ef4444',
+        wickUpColor: '#10b981',
+        wickDownColor: '#ef4444',
+        priceFormat: { type: 'price', precision: 2, minMove: 0.01 }
+      });
+
+      // Linha de Preço Dinâmica
+      candleSeries.applyOptions({
+        priceLineVisible: true,
+        priceLineWidth: 1,
+        priceLineColor: '#3b82f6',
+        priceLineStyle: LightweightCharts.LineStyle.Dotted,
+        lastValueVisible: true,
+      });
+
+      // Linhas das Bandas de Bollinger (Cinza / Roxo suave)
+      bbUpperSeries = chart.addLineSeries({ color: 'rgba(148, 163, 184, 0.4)', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dotted, lastValueVisible: false, priceLineVisible: false });
+      bbMiddleSeries = chart.addLineSeries({ color: 'rgba(148, 163, 184, 0.3)', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, lastValueVisible: false, priceLineVisible: false });
+      bbLowerSeries = chart.addLineSeries({ color: 'rgba(148, 163, 184, 0.4)', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dotted, lastValueVisible: false, priceLineVisible: false });
+
+      // Séries para até 5 Médias Móveis
+      for (let i = 1; i <= 5; i++) {
+        maLineSeries[`ma_${i}`] = chart.addLineSeries({
+          color: MA_COLORS[i - 1],
+          lineWidth: 1.5,
+          lastValueVisible: false,
+          priceLineVisible: false
+        });
+      }
+
+      window.addEventListener('resize', () => {
+        if (chart && container) {
+          chart.applyOptions({ width: container.clientWidth });
+        }
+      });
+    }
+
+    async function loadCandles() {
+      try {
+        const res = await fetch(`/api/candles?limit=150`);
+        const data = await res.json();
+        if (data.success && data.candles && candleSeries) {
+          candleSeries.setData(data.candles);
+          if (data.candles.length > 0) {
+            lastCandle = { ...data.candles[data.candles.length - 1] };
+          }
+
+          // Atualiza as Médias Móveis no Gráfico
+          if (data.indicators && data.indicators.mas) {
+            for (let i = 1; i <= 5; i++) {
+              const seriesData = data.indicators.mas[`ma_${i}`];
+              if (seriesData && maLineSeries[`ma_${i}`]) {
+                maLineSeries[`ma_${i}`].setData(seriesData);
+              }
+            }
+          }
+
+          // Estrutura de mercado (topos/fundos + nível de rompimento)
+          if (data.structure) { lastStruct = data.structure; applyStructure(data.structure); }
+
+          // Atualiza as Bandas de Bollinger no Gráfico
+          if (data.indicators) {
+            if (data.indicators.bb_upper && bbUpperSeries) bbUpperSeries.setData(data.indicators.bb_upper);
+            if (data.indicators.bb_middle && bbMiddleSeries) bbMiddleSeries.setData(data.indicators.bb_middle);
+            if (data.indicators.bb_lower && bbLowerSeries) bbLowerSeries.setData(data.indicators.bb_lower);
+            if (data.indicators.fib_levels) updateFibChartLines(data.indicators.fib_levels);
+          }
+        }
+      } catch (e) {
+        console.error("Erro ao carregar candles:", e);
+      }
+    }
+
+    // ===== ESTRUTURA DE MERCADO NO GRÁFICO =====
+    let lastStruct = null;
+    let structLine = null;
+
+    function applyStructure(st) {
+      if (!candleSeries) return;
+      if (structLine) { candleSeries.removePriceLine(structLine); structLine = null; }
+      if (!visibleLayers.struct || !st) { candleSeries.setMarkers([]); return; }
+
+      const markers = (st.swings || []).map(s => {
+        const good = s.label === 'HH' || s.label === 'HL';
+        const bad = s.label === 'LH' || s.label === 'LL';
+        return {
+          time: s.time,
+          position: s.type === 'H' ? 'aboveBar' : 'belowBar',
+          color: good ? '#10b981' : (bad ? '#ef4444' : '#94a3b8'),
+          shape: s.type === 'H' ? 'arrowDown' : 'arrowUp',
+          text: s.label
+        };
+      }).sort((a, b) => a.time - b.time);
+      candleSeries.setMarkers(markers);
+
+      if (st.break_level) {
+        const bull = (st.pattern || '').includes('ALTA');
+        structLine = candleSeries.createPriceLine({
+          price: st.break_level,
+          color: '#fbbf24',
+          lineWidth: 1,
+          lineStyle: LightweightCharts.LineStyle.LargeDashed,
+          axisLabelVisible: true,
+          title: st.fresh ? `${st.pattern_label} ROMPIDO` : `ROMPER p/ ${bull ? 'ALTA' : 'BAIXA'}`
+        });
+      }
+    }
+
+    function updateFibChartLines(fib) {
+      if (!candleSeries || !fib) return;
+      lastCachedFib = fib;
+      if (!visibleLayers.fib) return;
+
+      const levels = [
+        { key: 'level_3', price: fib.level_3_price, title: `FIB 3 (${((fib.level_3_ratio || 0.618)*100).toFixed(1)}%)`, color: '#c084fc', style: LightweightCharts.LineStyle.Solid },
+        { key: 'level_2', price: fib.level_2_price, title: `FIB 2 (${((fib.level_2_ratio || 0.500)*100).toFixed(1)}%)`, color: '#a855f7', style: LightweightCharts.LineStyle.Dashed },
+        { key: 'level_1', price: fib.level_1_price, title: `FIB 1 (${((fib.level_1_ratio || 0.382)*100).toFixed(1)}%)`, color: '#818cf8', style: LightweightCharts.LineStyle.Solid },
+        { key: 'high', price: fib.high, title: 'FIB TOPO (100%)', color: 'rgba(168, 85, 247, 0.4)', style: LightweightCharts.LineStyle.Dotted },
+        { key: 'low', price: fib.low, title: 'FIB FUNDO (0%)', color: 'rgba(168, 85, 247, 0.4)', style: LightweightCharts.LineStyle.Dotted },
+      ];
+
+      levels.forEach(lvl => {
+        if (lvl.price && lvl.price > 0) {
+          if (!fibPriceLines[lvl.key]) {
+            fibPriceLines[lvl.key] = candleSeries.createPriceLine({
+              price: lvl.price,
+              color: lvl.color,
+              lineWidth: 1,
+              lineStyle: lvl.style,
+              axisLabelVisible: true,
+              title: lvl.title,
+            });
+          } else {
+            fibPriceLines[lvl.key].applyOptions({
+              price: lvl.price,
+              title: lvl.title,
+            });
+          }
+        }
+      });
+    }
+
+    function updateChartPositionLines(pos) {
+      if (!candleSeries) return;
+      lastCachedPos = pos;
+
+      if (!visibleLayers.pos) {
+        if (entryPriceLine) { candleSeries.removePriceLine(entryPriceLine); entryPriceLine = null; }
+        if (slPriceLine) { candleSeries.removePriceLine(slPriceLine); slPriceLine = null; }
+        if (tpPriceLine) { candleSeries.removePriceLine(tpPriceLine); tpPriceLine = null; }
+        return;
+      }
+
+      if (pos && pos.entry_price) {
+        const pnlPct = pos.pnl_pct != null ? pos.pnl_pct : 0.0;
+        const pnlUsd = pos.pnl_usd != null ? pos.pnl_usd : 0.0;
+        const isGain = pnlPct >= 0;
+        const sign = isGain ? '+' : '';
+        const pnlFormatted = `${sign}${pnlPct.toFixed(2)}% (${isGain ? '+$' : '-$'}${Math.abs(pnlUsd).toFixed(2)})`;
+        const entryTitle = `ENTRADA ${pos.leverage || 10}x [${pnlFormatted}]`;
+        const entryColor = isGain ? '#10b981' : '#f59e0b'; // verde se no lucro, âmbar se no preju
+
+        if (!entryPriceLine) {
+          entryPriceLine = candleSeries.createPriceLine({
+            price: pos.entry_price,
+            color: entryColor,
+            lineWidth: 2,
+            lineStyle: LightweightCharts.LineStyle.Solid,
+            axisLabelVisible: true,
+            title: entryTitle,
+          });
+        } else {
+          entryPriceLine.applyOptions({
+            price: pos.entry_price,
+            color: entryColor,
+            title: entryTitle
+          });
+        }
+
+        if (pos.stop_loss) {
+          if (!slPriceLine) {
+            slPriceLine = candleSeries.createPriceLine({
+              price: pos.stop_loss,
+              color: '#ef4444',
+              lineWidth: 1,
+              lineStyle: LightweightCharts.LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: 'STOP LOSS',
+            });
+          } else {
+            slPriceLine.applyOptions({ price: pos.stop_loss });
+          }
+        }
+
+        if (pos.take_profit) {
+          if (!tpPriceLine) {
+            tpPriceLine = candleSeries.createPriceLine({
+              price: pos.take_profit,
+              color: '#10b981',
+              lineWidth: 1,
+              lineStyle: LightweightCharts.LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: 'TAKE PROFIT',
+            });
+          } else {
+            tpPriceLine.applyOptions({ price: pos.take_profit });
+          }
+        }
+      } else {
+        if (entryPriceLine) { candleSeries.removePriceLine(entryPriceLine); entryPriceLine = null; }
+        if (slPriceLine) { candleSeries.removePriceLine(slPriceLine); slPriceLine = null; }
+        if (tpPriceLine) { candleSeries.removePriceLine(tpPriceLine); tpPriceLine = null; }
+      }
+    }
+
+    // GESTÃO DOS MODAIS
+    function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
+    function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+
+    function showToast(text) {
+      const t = document.getElementById('toast');
+      document.getElementById('toast-text').innerText = text;
+      t.classList.remove('opacity-0', 'pointer-events-none');
+      t.classList.add('opacity-100');
+      setTimeout(() => {
+        t.classList.remove('opacity-100');
+        t.classList.add('opacity-0', 'pointer-events-none');
+      }, 2500);
+    }
+
+    function toggleLogsView() {
+      const drawer = document.getElementById('logs-drawer');
+      const chev = document.getElementById('logs-chevron');
+      if (drawer.classList.contains('hidden')) {
+        drawer.classList.remove('hidden');
+        chev.classList.add('rotate-180');
+      } else {
+        drawer.classList.add('hidden');
+        chev.classList.remove('rotate-180');
+      }
+    }
+
+    async function applyPositionAdjustments() {
+      const payload = {
+        stop_loss_pct: parseFloat(document.getElementById('adj-sl-pct').value),
+        take_profit_pct: parseFloat(document.getElementById('adj-tp-pct').value),
+        trailing_enabled: document.getElementById('adj-trail-enabled').checked,
+        trailing_act_pct: parseFloat(document.getElementById('adj-trail-act').value),
+        trailing_call_pct: parseFloat(document.getElementById('adj-trail-call').value)
+      };
+
+      try {
+        const res = await fetch('/api/position/adjust', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast('Stops da operação atualizados com sucesso!');
+          closeModal('modal-adjust-pos');
+          fetchStateFast();
+        } else {
+          showToast(data.detail || 'Erro ao ajustar stops', true);
+        }
+      } catch (e) {
+        showToast('Erro de conexão ao atualizar stops', true);
+      }
+    }
+
+    function populateAdjustModal(pos) {
+      if (!pos) return;
+      document.getElementById('adj-sl-pct').value = pos.stop_loss_pct || 1.5;
+      document.getElementById('adj-tp-pct').value = pos.take_profit_pct || 3.0;
+      document.getElementById('adj-trail-enabled').checked = pos.trailing_enabled !== undefined ? pos.trailing_enabled : true;
+      document.getElementById('adj-trail-act').value = pos.trailing_act_pct || 1.5;
+      document.getElementById('adj-trail-call').value = pos.trailing_call_pct || 0.7;
+
+      const entry = pos.entry_price || 0;
+      const slPct = pos.stop_loss_pct || 1.5;
+      const tpPct = pos.take_profit_pct || 3.0;
+      document.getElementById('adj-sl-calc-price').innerText = `Preço: $${(entry * (1 - slPct/100)).toFixed(2)}`;
+      document.getElementById('adj-tp-calc-price').innerText = `Preço: $${(entry * (1 + tpPct/100)).toFixed(2)}`;
+
+      document.getElementById('adj-sl-pct').oninput = (e) => {
+        const val = parseFloat(e.target.value) || 0;
+        document.getElementById('adj-sl-calc-price').innerText = `Preço: $${(entry * (1 - val/100)).toFixed(2)}`;
+      };
+      document.getElementById('adj-tp-pct').oninput = (e) => {
+        const val = parseFloat(e.target.value) || 0;
+        document.getElementById('adj-tp-calc-price').innerText = `Preço: $${(entry * (1 + val/100)).toFixed(2)}`;
+      };
+    }
+
+    // ===== LEITURA MULTI-TIMEFRAME, CHECKLIST E ASSISTENTE DE REQUISITOS =====
+    const DEFAULT_REQ = {
+      require_structure: true, structure_pattern: 'choch_or_bos',
+      require_ma_trend: true, require_volume: true, min_volume_ratio: 1.0,
+      require_fib: false, fib_min_level: 1, require_bollinger: false,
+      require_htf: true, htf_strict: false
+    };
+
+    function renderMtf(state) {
+      const box = document.getElementById('mtf-container');
+      const list = state.mtf || [];
+      if (!list.length) { box.innerHTML = '<div class="text-[11px] text-slate-500">Analisando tempos gráficos...</div>'; return; }
+      box.innerHTML = list.map(m => {
+        const pill = m.bias === 'ALTA' ? 'bg-emerald-500/20 text-emerald-400' : (m.bias === 'BAIXA' ? 'bg-red-500/20 text-red-400' : 'bg-amber-500/20 text-amber-400');
+        const frame = m.selected ? 'border-blue-500/50 bg-blue-500/10' : 'border-white/5 bg-black/20';
+        const patt = m.pattern_label ? `<span class="text-amber-300 font-bold"> • ${m.pattern_label}</span>` : '';
+        return `<div class="p-2 rounded-xl border ${frame}">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-black ${m.selected ? 'text-blue-300' : 'text-slate-200'}">${m.tf}${m.selected ? ' • gráfico atual (entrada)' : ''}${patt}</span>
+            <span class="text-[10px] font-bold px-1.5 py-0.5 rounded ${pill}">${m.bias} · ${m.strength}</span>
+          </div>
+          <div class="text-[10px] text-slate-300 mt-1 leading-snug">${m.summary}</div>
+          <div class="text-[10px] text-slate-400 mt-1 leading-snug">📐 ${m.structure_text}</div>
+        </div>`;
+      }).join('');
+    }
+
+    function renderChecklist(state) {
+      const el = document.getElementById('checklist-container');
+      const items = state.checklist || [];
+      if (!items.length) { el.innerHTML = '<div class="text-[11px] text-slate-500">Nenhum requisito ativo. Abra "Requisitos de Entrada".</div>'; return; }
+      el.innerHTML = items.map(i => `
+        <div class="flex gap-1.5 text-[10px] leading-snug">
+          <span class="${i.met ? 'text-emerald-400' : 'text-red-400'} font-black w-3">${i.met ? '✓' : '✗'}</span>
+          <div><b class="text-slate-200">${i.label}</b><div class="text-slate-400">${i.detail}</div></div>
+        </div>`).join('');
+    }
+
+    function openStartWizard() {
+      const r = { ...DEFAULT_REQ, ...(currentSettings.entry_requirements || {}) };
+      document.getElementById('req-structure').checked = r.require_structure;
+      document.getElementById('req-structure-pattern').value = r.structure_pattern;
+      document.getElementById('req-ma').checked = r.require_ma_trend;
+      document.getElementById('req-volume').checked = r.require_volume;
+      document.getElementById('req-volume-ratio').value = r.min_volume_ratio;
+      document.getElementById('req-fib').checked = r.require_fib;
+      document.getElementById('req-fib-level').value = String(r.fib_min_level);
+      document.getElementById('req-bb').checked = r.require_bollinger;
+      document.getElementById('req-htf').checked = r.require_htf;
+      document.getElementById('req-htf-strict').checked = r.htf_strict;
+      const tfs = currentSettings.mtf_timeframes || ['1d', '4h', '1h'];
+      document.querySelectorAll('.mtf-chk').forEach(c => { c.checked = tfs.includes(c.value); });
+      document.getElementById('start-entry-tf').innerText = currentSettings.timeframe || selectedTimeframe;
+      openModal('modal-start');
+    }
+
+    async function saveRequirements(startAfter) {
+      const req = {
+        require_structure: document.getElementById('req-structure').checked,
+        structure_pattern: document.getElementById('req-structure-pattern').value,
+        require_ma_trend: document.getElementById('req-ma').checked,
+        require_volume: document.getElementById('req-volume').checked,
+        min_volume_ratio: parseFloat(document.getElementById('req-volume-ratio').value || '1'),
+        require_fib: document.getElementById('req-fib').checked,
+        fib_min_level: parseInt(document.getElementById('req-fib-level').value || '1'),
+        require_bollinger: document.getElementById('req-bb').checked,
+        require_htf: document.getElementById('req-htf').checked,
+        htf_strict: document.getElementById('req-htf-strict').checked
+      };
+      const tfs = [...document.querySelectorAll('.mtf-chk')].filter(c => c.checked).map(c => c.value);
+      const payload = { ...currentSettings, entry_requirements: req, mtf_timeframes: tfs };
+      try {
+        await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+        if (startAfter && !isRunning) await fetch('/api/start', { method: 'POST' });
+        closeModal('modal-start');
+        showToast(startAfter ? 'Requisitos salvos. Robô iniciado!' : 'Requisitos salvos!');
+        fetchStateFast();
+        loadCandles();
+      } catch (e) {
+        showToast('Erro ao salvar requisitos');
+      }
+    }
+
+    function renderMaSlots(mas) {
+      const container = document.getElementById('ma-list-container');
+      container.innerHTML = '';
+
+      for (let i = 0; i < 5; i++) {
+        const ma = mas[i] || { id: i + 1, enabled: (i < 3), type: 'EMA', period: (i === 0 ? 9 : (i === 1 ? 21 : 50)) };
+        const div = document.createElement('div');
+        div.className = "bg-black/30 p-3 rounded-xl border border-white/5 flex items-center justify-between";
+        div.innerHTML = `
+          <div class="flex items-center gap-3">
+            <input type="checkbox" id="m-ma-enabled-${i}" ${ma.enabled ? 'checked' : ''} class="w-4 h-4 rounded bg-white/5 border-white/10 text-blue-600">
+            <div>
+              <span class="text-xs font-bold text-white flex items-center gap-1.5">
+                <span class="w-2.5 h-2.5 rounded-full" style="background:${MA_COLORS[i]}"></span> Média ${i + 1}
+              </span>
+              <div class="text-[10px] text-slate-400">${ma.enabled ? `${ma.type} ${ma.period}` : 'Desativada'}</div>
+            </div>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <select id="m-ma-type-${i}" class="bg-white/5 border border-white/10 rounded-lg p-1.5 text-xs text-white">
+              <option value="EMA" ${ma.type === 'EMA' ? 'selected' : ''}>EMA</option>
+              <option value="SMA" ${ma.type === 'SMA' ? 'selected' : ''}>SMA</option>
+            </select>
+            <input type="number" id="m-ma-period-${i}" value="${ma.period || 9}" class="w-16 bg-white/5 border border-white/10 rounded-lg p-1.5 text-xs font-bold text-center text-white">
+          </div>
+        `;
+        container.appendChild(div);
+      }
+    }
+
+    function setSymbol(sym) { document.getElementById('m-symbol').value = sym; }
+
+    function toggleApiInputs() {
+      const mode = document.getElementById('m-mode').value;
+      const box = document.getElementById('m-api-box');
+      if (mode === 'real') box.classList.remove('hidden');
+      else box.classList.add('hidden');
+    }
+
+    async function changeTfFast(tf) {
+      selectedTimeframe = tf;
+      document.querySelectorAll('.tf-q-btn').forEach(btn => {
+        if (btn.innerText === tf) {
+          btn.className = 'tf-q-btn px-2 py-0.5 rounded-md text-[11px] font-bold bg-blue-600 text-white';
+        } else {
+          btn.className = 'tf-q-btn px-2 py-0.5 rounded-md text-[11px] font-bold bg-white/5 text-slate-400 hover:text-white';
+        }
+      });
+      document.getElementById('top-timeframe').innerText = tf;
+      
+      // Salva no backend
+      const payload = { ...currentSettings, timeframe: tf };
+      await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      showToast(`Timeframe alterado para ${tf}`);
+      await loadCandles();
+      fetchStateFast();
+    }
+
+    async function saveAndClose(modalId) {
+      const mas = [];
+      for (let i = 0; i < 5; i++) {
+        mas.push({
+          id: i + 1,
+          enabled: document.getElementById(`m-ma-enabled-${i}`).checked,
+          type: document.getElementById(`m-ma-type-${i}`).value,
+          period: parseInt(document.getElementById(`m-ma-period-${i}`).value || '9')
+        });
+      }
+
+      const payload = {
+        symbol: document.getElementById('m-symbol').value.trim().toUpperCase(),
+        timeframe: selectedTimeframe,
+        mode: document.getElementById('m-mode').value,
+        market_type: "future",
+        leverage: parseInt(document.getElementById('m-leverage').value || '10'),
+        api_key: document.getElementById('m-api-key').value.trim() || currentSettings.api_key || '',
+        api_secret: document.getElementById('m-api-secret').value.trim() || currentSettings.api_secret || '',
+        poll_interval_seconds: currentSettings.poll_interval_seconds || 15,
+        entry_requirements: currentSettings.entry_requirements,
+        mtf_timeframes: currentSettings.mtf_timeframes,
+        moving_averages: mas,
+        bollinger_bands: {
+          enabled: document.getElementById('m-bb-enabled').checked,
+          period: parseInt(document.getElementById('m-bb-period').value || '20'),
+          std_dev: parseFloat(document.getElementById('m-bb-std').value || '2.0')
+        },
+        fibonacci: {
+          enabled: true,
+          lookback_candles: parseInt(document.getElementById('m-fib-lookback').value || '80'),
+          level_1: parseFloat(document.getElementById('m-fib-1').value || '0.382'),
+          level_2: parseFloat(document.getElementById('m-fib-2').value || '0.500'),
+          level_3: parseFloat(document.getElementById('m-fib-3').value || '0.618')
+        },
+        risk_management: {
+          position_size_usd: parseFloat(document.getElementById('m-pos-size').value || '50'),
+          stop_loss_pct: parseFloat(document.getElementById('m-stop-loss').value || '1.5'),
+          take_profit_pct: parseFloat(document.getElementById('m-take-profit').value || '3.0'),
+          trailing_stop_enabled: document.getElementById('m-trailing-enabled').checked,
+          trailing_stop_activation_pct: parseFloat(document.getElementById('m-trailing-act').value || '1.5'),
+          trailing_stop_callback_pct: parseFloat(document.getElementById('m-trailing-call').value || '0.7')
+        },
+        strategy_triggers: currentSettings.strategy_triggers || {
+          breakout_fib: true,
+          breakout_bollinger: true,
+          require_trend_confirmation: true
+        }
+      };
+
+      try {
+        const res = await fetch('/api/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast('Configuração salva com sucesso!');
+          closeModal(modalId);
+          fetchStateFast();
+          loadCandles();
+        }
+      } catch (e) {
+        showToast('Erro ao salvar!');
+      }
+    }
+
+    async function toggleBot() {
+      if (!isRunning) { openStartWizard(); return; }
+      const endpoint = '/api/stop';
+      try {
+        await fetch(endpoint, { method: 'POST' });
+        showToast(isRunning ? 'Robô Pausado' : 'Robô Iniciado!');
+        fetchStateFast();
+      } catch (e) {
+        showToast('Erro ao acionar robô');
+      }
+    }
+
+    async function closePosition() {
+      if (!confirm('Fechar posição agora a mercado?')) return;
+      try {
+        const res = await fetch('/api/close-position', { method: 'POST' });
+        const data = await res.json();
+        if (data.success) {
+          showToast('Posição finalizada!');
+          fetchStateFast();
+          loadCandles();
+        }
+      } catch (e) {
+        showToast('Erro ao fechar');
+      }
+    }
+
+    // ATUALIZAÇÃO ULTRA RÁPIDA (1s - LISO E SEM LAG)
+    async function fetchStateFast() {
+      try {
+        const res = await fetch('/api/state');
+        const data = await res.json();
+        const state = data.state;
+        isRunning = data.is_running;
+        currentSettings = data.settings;
+
+        // Top bar
+        document.getElementById('top-symbol').innerText = state.symbol;
+        document.getElementById('top-timeframe').innerText = state.timeframe;
+        document.getElementById('top-leverage').innerText = `${state.leverage || 10}x`;
+        document.getElementById('top-pos-value').innerText = `Margem: $${currentSettings.risk_management?.position_size_usd || 50}`;
+
+        const isReal = state.mode === 'real';
+        document.getElementById('top-market-mode').innerText = isReal ? 'Binance Futuros (REAL)' : 'Binance Futuros (Demo)';
+        document.getElementById('top-market-mode').className = isReal ? 'text-amber-400 font-bold' : 'text-emerald-400';
+
+        const btnRun = document.getElementById('btn-toggle-bot');
+        const sDot = document.getElementById('status-dot');
+        const sText = document.getElementById('status-text');
+
+        if (isRunning) {
+          sDot.className = 'w-2 h-2 rounded-full bg-emerald-400 pulse-dot';
+          sText.innerText = 'Em Operação';
+          sText.className = 'text-emerald-400 font-bold';
+          btnRun.className = 'px-4 py-1.5 rounded-full text-xs font-bold transition shadow-lg flex items-center gap-1.5 bg-amber-600 text-white';
+          btnRun.innerHTML = '<i class="fa-solid fa-pause text-[10px]"></i> Pausar';
+        } else {
+          sDot.className = 'w-1.5 h-1.5 rounded-full bg-slate-500';
+          sText.innerText = 'Pausado';
+          sText.className = 'text-slate-400';
+          btnRun.className = 'px-4 py-1.5 rounded-full text-xs font-bold transition shadow-lg flex items-center gap-1.5 bg-emerald-600 text-white';
+          btnRun.innerHTML = '<i class="fa-solid fa-play text-[10px]"></i> Iniciar';
+        }
+
+        // Preço e variação
+        const price = state.current_price || 0;
+        document.getElementById('price-display').innerText = '$' + price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        document.getElementById('last-update-time').innerText = state.last_updated || '--:--:--';
+        
+        const v = state.price_change_24h || 0;
+        const vEl = document.getElementById('var-display');
+        vEl.innerText = (v >= 0 ? '+' : '') + v.toFixed(2) + '%';
+        vEl.className = `text-xs font-bold px-1.5 py-0.5 rounded ${v >= 0 ? 'bg-emerald-500/20 text-emerald-400' : 'bg-red-500/20 text-red-400'}`;
+
+        // Saldo
+        const bal = state.balance || {};
+        const usdBal = bal.USD ?? (bal.free ? bal.free.USDT : 1000.0) ?? 1000.0;
+        document.getElementById('balance-display').innerText = '$' + Number(usdBal).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+        // Atualiza candle em tempo real no minigráfico com sincronia 100% exata
+        if (candleSeries && price > 0 && lastCandle) {
+          lastCandle.close = price;
+          if (price > lastCandle.high) lastCandle.high = price;
+          if (price < lastCandle.low) lastCandle.low = price;
+          candleSeries.update(lastCandle);
+        }
+
+        // Diagnóstico e Pensamento
+        const trend = state.trend || 'AGUARDANDO';
+        const trendEl = document.getElementById('trend-pill');
+        trendEl.innerText = trend;
+        if (trend.includes('ALTA')) {
+          trendEl.className = 'text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30';
+        } else if (trend.includes('BAIXA')) {
+          trendEl.className = 'text-[11px] font-bold px-2 py-0.5 rounded-full bg-red-500/20 text-red-400 border border-red-500/30';
+        } else {
+          trendEl.className = 'text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300';
+        }
+
+        document.getElementById('bot-thought').innerText = state.last_reason || 'Analisando indicadores do mercado...';
+
+        // Médias Móveis no Monitor
+        const masCont = document.getElementById('mon-mas-container');
+        if (state.active_mas && state.active_mas.length > 0) {
+          masCont.innerHTML = state.active_mas.map(m => {
+            const isAbove = m.price_above;
+            return `
+              <span class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-mono border ${isAbove ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300' : 'bg-red-500/10 border-red-500/30 text-red-300'}">
+                <b>${m.label}:</b> $${Number(m.value).toFixed(2)} ${isAbove ? '▲' : '▼'}
+              </span>
+            `;
+          }).join('');
+        }
+
+        // Fibonacci & Bollinger no Monitor
+        const fib = state.fib_levels || {};
+        updateFibChartLines(fib);
+        document.getElementById('mon-fib-zone').innerText = fib.zone || 'Aguardando cálculo...';
+        document.getElementById('mon-fib-1').innerText = '$' + (fib.level_1_price ? Number(fib.level_1_price).toFixed(2) : '0.00');
+        document.getElementById('mon-fib-2').innerText = '$' + (fib.level_2_price ? Number(fib.level_2_price).toFixed(2) : '0.00');
+        document.getElementById('mon-fib-3').innerText = '$' + (fib.level_3_price ? Number(fib.level_3_price).toFixed(2) : '0.00');
+
+        const bb = state.bollinger || {};
+        document.getElementById('mon-bb-up').innerText = '$' + (bb.upper ? Number(bb.upper).toFixed(2) : '0.00');
+        document.getElementById('mon-bb-mid').innerText = '$' + (bb.middle ? Number(bb.middle).toFixed(2) : '0.00');
+        document.getElementById('mon-bb-low').innerText = '$' + (bb.lower ? Number(bb.lower).toFixed(2) : '0.00');
+
+        // Posição Aberta & Linhas no Gráfico
+        const posCard = document.getElementById('position-card');
+        if (state.position) {
+          posCard.classList.remove('hidden');
+          const p = state.position;
+          
+          document.getElementById('pos-entry-price').innerText = '$' + Number(p.entry_price).toFixed(2);
+          document.getElementById('pos-pair-badge').innerText = p.symbol;
+          document.getElementById('pos-lev-badge').innerText = `${p.leverage || 10}x`;
+          document.getElementById('pos-margin-val').innerText = `$${Number(p.margin_usd || 50).toFixed(2)}`;
+
+          // Data, Hora, Gatilho e Tendência de Entrada
+          document.getElementById('pos-open-datetime').innerText = p.opened_at || '----/--/-- --:--:--';
+          document.getElementById('pos-entry-reason-badge').innerText = p.entry_triggers || p.entry_reason || 'Rompimento de Fibonacci';
+          document.getElementById('pos-entry-trend-badge').innerText = p.entry_trend || 'ALTA';
+
+          const pnlEl = document.getElementById('pos-pnl-text');
+          pnlEl.innerText = `${p.pnl_pct >= 0 ? '+' : ''}${p.pnl_pct.toFixed(2)}%`;
+          pnlEl.className = `text-sm font-black ${p.pnl_pct >= 0 ? 'text-emerald-400' : 'text-red-400'}`;
+
+          const pnlUsdEl = document.getElementById('pos-pnl-usd-val');
+          pnlUsdEl.innerText = `${p.pnl_usd >= 0 ? '+$' : '-$'}${Math.abs(p.pnl_usd).toFixed(2)}`;
+          pnlUsdEl.className = `text-[10px] font-bold ${p.pnl_usd >= 0 ? 'text-emerald-400' : 'text-red-400'}`;
+
+          document.getElementById('pos-sl-val').innerText = '$' + (p.stop_loss ? Number(p.stop_loss).toFixed(2) : '0.00');
+          document.getElementById('pos-sl-pct-label').innerText = `${p.stop_loss_pct ? '-' + p.stop_loss_pct + '%' : '-1.5%'}`;
+
+          document.getElementById('pos-tp-val').innerText = '$' + (p.take_profit ? Number(p.take_profit).toFixed(2) : '0.00');
+          document.getElementById('pos-tp-pct-label').innerText = `${p.take_profit_pct ? '+' + p.take_profit_pct + '%' : '+3.0%'}`;
+          
+          const trEl = document.getElementById('pos-trail-val');
+          if (p.trailing_active && p.trailing_stop_price) {
+            trEl.className = 'text-emerald-400 font-bold';
+            trEl.innerText = '$' + Number(p.trailing_stop_price).toFixed(2);
+            document.getElementById('pos-trail-pct-label').innerText = 'Ativo (Protegendo Lucro)';
+          } else {
+            trEl.className = 'text-slate-400';
+            trEl.innerText = 'Aguardando';
+            document.getElementById('pos-trail-pct-label').innerText = `Ativação ${p.trailing_act_pct || 1.5}%`;
+          }
+
+          // Linha do tempo de decisões tomadas nesta operação
+          const timelineEl = document.getElementById('pos-decision-timeline');
+          if (p.decision_timeline && p.decision_timeline.length > 0) {
+            timelineEl.innerHTML = p.decision_timeline.map(d => `
+              <div class="leading-relaxed">
+                <span class="text-slate-500">[${d.time.split(' ')[1] || d.time}]</span> 
+                <b class="text-blue-400">${d.action}:</b> 
+                <span class="text-slate-300">${d.details}</span>
+              </div>
+            `).join('');
+          } else {
+            timelineEl.innerHTML = `<div class="leading-relaxed"><span class="text-slate-500">[${p.opened_at || ''}]</span> <b class="text-blue-400">ENTRADA:</b> <span class="text-slate-300">Posição aberta por ${p.entry_triggers || 'Rompimento'}</span></div>`;
+          }
+
+          // Popula o modal de regulagem se o usuário clicar nele
+          populateAdjustModal(p);
+
+          updateChartPositionLines(p);
+        } else {
+          posCard.classList.add('hidden');
+          updateChartPositionLines(null);
+        }
+
+        renderMtf(state);
+        renderChecklist(state);
+
+        // HISTÓRICO COMPLETO DE OPERAÇÕES FINALIZADAS
+        const histContainer = document.getElementById('full-trade-history-container');
+        const history = data.trade_history || [];
+        document.getElementById('hist-total-count').innerText = `${history.length} operações`;
+
+        if (history.length > 0) {
+          histContainer.innerHTML = history.map(t => {
+            const isProfit = (t.pnl_usd ?? 0) >= 0;
+            return `
+              <div class="bg-black/40 p-3 rounded-xl border ${isProfit ? 'border-emerald-500/20' : 'border-red-500/20'} space-y-1.5">
+                <div class="flex items-center justify-between">
+                  <div class="flex items-center gap-1.5">
+                    <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${isProfit ? 'bg-emerald-500/20 text-emerald-400' : 'bg-red-500/20 text-red-400'}">
+                      ${t.side || 'LONG'} ${t.leverage || 10}x
+                    </span>
+                    <span class="font-bold text-white">${t.symbol}</span>
+                    <span class="text-[10px] text-slate-500">• ${t.type}</span>
+                  </div>
+                  <div class="text-right">
+                    <div class="font-black text-sm ${isProfit ? 'text-emerald-400' : 'text-red-400'}">
+                      ${isProfit ? '+' : ''}$${Number(t.pnl_usd).toFixed(2)} (${isProfit ? '+' : ''}${t.pnl_pct}%)
+                    </div>
+                  </div>
+                </div>
+
+                <div class="flex items-center justify-between text-[10px] text-slate-400 pt-1 border-t border-white/5">
+                  <div>
+                    Entrada: <b class="text-slate-300">$${Number(t.entry_price).toFixed(2)}</b> → Saída: <b class="text-slate-300">$${Number(t.exit_price).toFixed(2)}</b>
+                  </div>
+                  <div class="text-slate-500">${t.closed_at || t.time || ''}</div>
+                </div>
+              </div>
+            `;
+          }).join('');
+        } else {
+          histContainer.innerHTML = '<div class="text-center py-6 text-slate-500 text-[11px]">Nenhuma posição finalizada ainda.</div>';
+        }
+
+        // Logs
+        const logsEl = document.getElementById('logs-drawer');
+        if (data.logs && data.logs.length > 0) {
+          logsEl.innerHTML = data.logs.slice(0, 20).map(l => {
+            let col = 'text-slate-400';
+            if (l.level === 'SUCCESS') col = 'text-emerald-400 font-semibold';
+            if (l.level === 'WARNING') col = 'text-amber-400';
+            if (l.level === 'ERROR') col = 'text-red-400';
+            return `<div><span class="text-slate-600">[${l.time}]</span> <span class="${col}">${l.message}</span></div>`;
+          }).join('');
+        }
+
+      } catch (e) {
+        console.error("Erro no polling rápido:", e);
+      }
+    }
+
+    // Inicialização
+    window.addEventListener('DOMContentLoaded', async () => {
+      initChart();
+      await loadCandles();
+
+      try {
+        const res = await fetch('/api/state');
+        const data = await res.json();
+        const s = data.settings;
+        renderMaSlots(s.moving_averages || []);
+
+        const fib = s.fibonacci || {};
+        document.getElementById('m-fib-1').value = fib.level_1 ?? 0.382;
+        document.getElementById('m-fib-2').value = fib.level_2 ?? 0.500;
+        document.getElementById('m-fib-3').value = fib.level_3 ?? 0.618;
+        document.getElementById('m-fib-lookback').value = fib.lookback_candles ?? 80;
+
+        const bb = s.bollinger_bands || {};
+        document.getElementById('m-bb-enabled').checked = bb.enabled ?? true;
+        document.getElementById('m-bb-period').value = bb.period ?? 20;
+        document.getElementById('m-bb-std').value = bb.std_dev ?? 2.0;
+
+        const risk = s.risk_management || {};
+        document.getElementById('m-pos-size').value = risk.position_size_usd ?? 50;
+        document.getElementById('m-leverage').value = s.leverage ?? 10;
+        document.getElementById('m-stop-loss').value = risk.stop_loss_pct ?? 1.5;
+        document.getElementById('m-take-profit').value = risk.take_profit_pct ?? 3.0;
+        document.getElementById('m-trailing-enabled').checked = risk.trailing_stop_enabled ?? true;
+        document.getElementById('m-trailing-act').value = risk.trailing_stop_activation_pct ?? 1.5;
+        document.getElementById('m-trailing-call').value = risk.trailing_stop_callback_pct ?? 0.7;
+
+        document.getElementById('m-symbol').value = s.symbol ?? 'BTC/USDT';
+        document.getElementById('m-mode').value = s.mode ?? 'paper';
+        selectedTimeframe = s.timeframe ?? '15m';
+        changeTfFast(selectedTimeframe);
+
+        fetchStateFast();
+      } catch (e) {
+        console.error(e);
+      }
+
+      setInterval(fetchStateFast, 1000);
+      setInterval(loadCandles, 5000);
+    });
+  </script>
+</body>
+</html>

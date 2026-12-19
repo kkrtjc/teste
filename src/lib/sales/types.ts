@@ -55,6 +55,13 @@ export const PAYMENT_LABELS: Record<PaymentMethod, string> = {
 
 export type PaymentStatus = 'pago' | 'pendente';
 
+export interface SnapshotAlternatives {
+  anilha?: string[];
+  nome?: string[];
+  raca?: string[];
+  sexo?: string[];
+}
+
 export interface BirdSnapshot {
   anilha: string;
   nome: string;
@@ -80,6 +87,8 @@ export interface BirdMovement {
   pagamento?: PaymentMethod;
   statusPagamento?: PaymentStatus;
   dataRecebimento?: string;
+  /** Datas adicionais de recebimento acumuladas de versões pagas divergentes (deduplicadas e ordenadas lexicalmente). */
+  dataRecebimentoAlt?: string[];
   observacao?: string;
   snapshot: BirdSnapshot;
   /** Status da ave antes do movimento (usado para restaurar no estorno). */
@@ -87,10 +96,30 @@ export interface BirdMovement {
   estornado?: boolean;
   estornadoEm?: string;
   estornoMotivo?: string;
-  flags?: { conflito?: boolean; duplicado?: boolean; legado?: boolean };
+  /** Motivos adicionais de estorno acumulados de versões divergentes (sempre deduplicados e ordenados lexicalmente). */
+  estornoMotivosAlt?: string[];
+  /** Datas adicionais de estorno acumuladas de versões divergentes (sempre deduplicadas e ordenadas lexicalmente). */
+  estornadoEmAlt?: string[];
+  /** Variantes descritivas acumuladas para anilha, nome, raça e sexo. */
+  snapshotAlt?: SnapshotAlternatives;
+  flags?: {
+    conflito?: boolean;
+    duplicado?: boolean;
+    legado?: boolean;
+    /** Sinaliza divergência exclusivamente de datas de recebimento entre versões pagas (não exclui de isCounted). */
+    divergenciaDataRecebimento?: boolean;
+    /** Sinaliza divergência descritiva no snapshot (NÃO exclui de isCounted). */
+    divergenciaSnapshot?: boolean;
+  };
   createdAt: number;
   updatedAt: number;
   deviceId: string;
+  /**
+   * Revisão CONFIRMADA PELO SERVIDOR (somente leitura no cliente). Opcional: dados antigos e a nuvem
+   * atual não possuem esse campo. Nunca incrementar localmente nem usar como critério de ordenação
+   * enquanto não houver garantia de que foi emitida pelo banco.
+   */
+  serverRevision?: number;
 }
 
 /** Subconjunto de `Bird` que o domínio precisa (mantém este módulo puro e testável). */
