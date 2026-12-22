@@ -1368,6 +1368,18 @@ export async function processSyncQueue(targetOwner?: QueueOwner): Promise<{ proc
             error = e;
           }
 
+          if (error) {
+            console.error('[SyncQueue] Erro exato do Supabase ao sincronizar:', {
+              table: item.table,
+              action: item.action,
+              code: error?.code,
+              status: error?.status,
+              message: error?.message,
+              details: error?.details,
+              hint: error?.hint,
+            });
+          }
+
           // Se a sessão expirou ou foi cancelada no meio do envio, preserva na fila e para
           if (currentSessionEpoch !== startEpoch || signal.aborted) {
             stop = true;
