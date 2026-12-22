@@ -2021,6 +2021,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       // Se o usuário trocou (ex: login de outra conta ou nova conta), reseta imediatamente a memória
       if (lastLoadedUserIdRef.current !== user.id) {
         resetAllStateToEmpty();
+        setIsInitialSyncDone(false);
+        if (lastLoadedUserIdRef.current !== null) {
+          const suffixes = ['birds', 'breeds', 'couples', 'settings', 'vitrine-config', 'bird-movements'];
+          for (const s of suffixes) {
+            await localforage.removeItem(`@mura-manager:guest:${s}`).catch(() => {});
+          }
+        }
       }
 
       // Evita execuções duplicadas e concorrentes para o mesmo usuário se já há dados carregados
