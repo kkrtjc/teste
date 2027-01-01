@@ -21,6 +21,30 @@
     width: 100%;
     overflow-x: hidden;
   }
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+}
+
+/* ── OTIMIZAÇÃO GLOBAL DE GPU E RESPOSTA TÁTIL EM CELULARES (<= 768px) ── */
+@media (max-width: 768px) {
+  [class*="backdrop-blur"] {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  [class*="shadow-2xl"],
+  [class*="shadow-xl"] {
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28) !important;
+  }
+  [class*="transition-all"] {
+    transition-property: opacity, transform !important;
+    transition-duration: 150ms !important;
+  }
 }
 
 /* ── BORDA DE SEGURANÇA INVISÍVEL (SAFETY BARRIER & ADAPTIVE DISPLAY BOUNDS) ── */

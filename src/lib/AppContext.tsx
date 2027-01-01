@@ -1475,10 +1475,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
           peso_medio: b.pesoMedio || ''
         }));
         if (breedsToUpsert.length > 0) {
-          for (const bu of breedsToUpsert) {
-            enqueueMutation('breeds', 'upsert', bu, { column: 'id', value: bu.id }, getQueueOwner());
-          }
-          supabase!.from('breeds').upsert(breedsToUpsert, { onConflict: 'id' }).then(() => {}, () => {});
+          supabase!.from('breeds').upsert(breedsToUpsert, { onConflict: 'id' }).then(
+            ({ error }) => {
+              if (error) {
+                for (const bu of breedsToUpsert) {
+                  enqueueMutation('breeds', 'upsert', bu, { column: 'id', value: bu.id }, getQueueOwner());
+                }
+              }
+            },
+            () => {
+              for (const bu of breedsToUpsert) {
+                enqueueMutation('breeds', 'upsert', bu, { column: 'id', value: bu.id }, getQueueOwner());
+              }
+            }
+          );
         }
       }
 
