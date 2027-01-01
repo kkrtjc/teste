@@ -516,11 +516,12 @@ export function AddBirdModal() {
   const renderStep = () => {
     // ── STEP 0: Nome, Raça, Anilha, Sexo, Foto ─────────────────────────────
     if (step === 0) return (
-      <div className="space-y-4">
+      <div className="space-y-4" data-tour="bird-form-fields">
         {/* Nome */}
         <div className="space-y-1">
           <label className="text-xs font-bold text-theme-text-muted uppercase tracking-wider">Nome da Ave (opcional)</label>
           <input
+            data-tour="bird-name-input"
             type="text" value={nome} onChange={e => setNome(e.target.value)}
             className="w-full bg-theme-base border border-theme-border rounded-xl p-3 text-sm text-white focus:border-theme-primary outline-none transition-colors"
             placeholder="Ex: Titan, Guerreiro..."
@@ -1123,6 +1124,7 @@ export function AddBirdModal() {
             </button>
           ) : (
             <button
+              data-tour="bird-save-btn"
               onClick={handleSave}
               disabled={!anilha || !raca || isSaving}
               className="btn-primary flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"

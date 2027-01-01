@@ -3,13 +3,12 @@ import { BrowserRouter as Router, Routes, Route, useLocation } from 'react-route
 import { AppProvider, useAppSlice } from './lib/AppContext';
 import { AuthProvider, useAuth } from './lib/AuthContext';
 import { Layout } from './components/Layout';
-import { PaywallScreen } from './components/PaywallScreen';
 import { SplashScreen } from './components/SplashScreen';
-import { TrialPopupModal, shouldShowTrialPopup, markTrialPopupShown } from './components/modals/TrialPopupModal';
-import { requestPushPermission, scheduleDailyTrialReminder } from './lib/pushNotifications';
 import { AutoUpdater } from './components/AutoUpdater';
+import { BirdOnboardingTour } from './components/BirdOnboardingTour';
 
-import { PublicBirdShowcase } from './pages/PublicBirdShowcase';
+const PaywallScreen = lazy(() => import('./components/PaywallScreen').then(m => ({ default: m.PaywallScreen })));
+const PublicBirdShowcase = lazy(() => import('./pages/PublicBirdShowcase').then(m => ({ default: m.PublicBirdShowcase })));
 
 
 // Login carregado sob demanda com prefetch imediato no início da aplicação
@@ -19,31 +18,24 @@ const Login = lazy(() => loginPromise.then(m => ({ default: m.Login })));
 function AppContent() {
   const location = useLocation();
   const { isReady, isInitialSyncDone } = useAppSlice('isReady', 'isInitialSyncDone');
-  const { user, loading: authLoading, isExpired, trialInfo, isAdmin } = useAuth();
+  const { user, loading: authLoading, isExpired, isAdmin } = useAuth();
 
-  // ── Estado do popup de trial: determinado sincronicamente para evitar sobreposição ──
-  const [trialDismissed, setTrialDismissed] = useState(false);
+  // ── Estado de upgrade ──
   const [showUpgradeFromPopup, setShowUpgradeFromPopup] = useState(false);
 
   // ── Rota Pública de Compartilhamento (Visualização da Ave / Vitrine externa sem exigir login) ──
   if (location.pathname.startsWith('/p/')) {
     return (
-      <Routes>
-        <Route path="/p/ave/:id" element={<PublicBirdShowcase />} />
-        <Route path="/p/vitrine/:id" element={<PublicBirdShowcase />} />
-      </Routes>
+      <Suspense fallback={<SplashScreen isLoading />}>
+        <Routes>
+          <Route path="/p/ave/:id" element={<PublicBirdShowcase />} />
+          <Route path="/p/vitrine/:id" element={<PublicBirdShowcase />} />
+        </Routes>
+      </Suspense>
     );
   }
 
-  // Computado de forma 100% síncrona: se for elegível, já inicia como true imediatamente (zero delay/flicker)
-  const showTrialPopup = Boolean(
-    !trialDismissed &&
-    user &&
-    isReady &&
-    !isExpired &&
-    !isAdmin &&
-    shouldShowTrialPopup(trialInfo.isTrial, isAdmin)
-  );
+  // ── Estado do tour guiado inicial é controlado por BirdOnboardingTour ──
 
   // Se não estiver autenticado e a checagem inicial já concluiu, exibe a tela de login imediatamente
   if (!user && !authLoading) {
@@ -56,7 +48,11 @@ function AppContent() {
 
   // Se o período de testes ou assinatura expirou (e não for conta de admin), exibe a tela de bloqueio total
   if (user && isReady && isExpired && !isAdmin) {
-    return <PaywallScreen />;
+    return (
+      <Suspense fallback={<SplashScreen isLoading />}>
+        <PaywallScreen />
+      </Suspense>
+    );
   }
 
   const isAppLoading = authLoading || !isReady || !isInitialSyncDone;
@@ -69,34 +65,7 @@ function AppContent() {
       {/* Renderiza o App apenas quando autenticado e com banco pronto */}
       {user && isReady && isInitialSyncDone && (
         <>
-          {/* ── Popup de trial: aparece 1x por dia, obrigatório antes do app ── */}
-          {showTrialPopup && (
-            <TrialPopupModal
-              remainingDays={trialInfo.remainingDays}
-              totalTrialDays={7}
-              expiresAt={trialInfo.expiresAt}
-              onClose={async () => {
-                setTrialDismissed(true);
-                markTrialPopupShown();
-                if (typeof window !== 'undefined') {
-                  window.dispatchEvent(new CustomEvent('trial-popup-dismissed'));
-                }
-                // Após o usuário fechar o popup, agenda notificação push para o dia seguinte
-                const granted = await requestPushPermission();
-                if (granted) {
-                  await scheduleDailyTrialReminder(trialInfo.remainingDays);
-                }
-              }}
-              onUpgrade={() => {
-                setTrialDismissed(true);
-                setShowUpgradeFromPopup(true);
-                markTrialPopupShown();
-                if (typeof window !== 'undefined') {
-                  window.dispatchEvent(new CustomEvent('trial-popup-dismissed'));
-                }
-              }}
-            />
-          )}
+          {!isAdmin && <BirdOnboardingTour userId={user.id} />}
 
           {/* App Routes com resposta síncrona instantânea (0ms sem desmontagem de telas) */}
           <Routes>
@@ -106,7 +75,7 @@ function AppContent() {
                 <Layout
                   showUpgradeModal={showUpgradeFromPopup}
                   onUpgradeModalClose={() => setShowUpgradeFromPopup(false)}
-                  isTrialPopupOpen={showTrialPopup}
+                  isTrialPopupOpen={false}
                 />
               }
             >
